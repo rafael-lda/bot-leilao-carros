@@ -54,6 +54,18 @@ class RepositorioExecucoes:
                 " VALUES (?, ?, ?, 0, 'recusada', ?, 'normal')", (execucao_id, instante, instante, motivo))
         return execucao_id
 
+    def varreu_desde(self, desde: datetime) -> bool:
+        """Houve varredura real com resultado desde `desde`? (emenda de 2026-12-08: `--uma-vez-por-dia`).
+
+        Serve ao gatilho de inicialização do Windows: a tarefa pode disparar a cada boot sem varrer de novo o
+        que já foi varrido hoje. `dry_run` não conta, e falha nem recusa contam — dia que falhou merece
+        segunda tentativa.
+        """
+        linha = self.con.execute(
+            "SELECT 1 FROM execucao WHERE modo = 'normal' AND veredito IN ('sucesso', 'sucesso_parcial')"
+            " AND iniciado_em >= ? LIMIT 1", (para_iso(desde),)).fetchone()
+        return linha is not None
+
     def fechar(self, execucao_id: str, veredito: str, finalizado_em: datetime, motivo: str | None = None,
                contagens: Mapping[str, int] | None = None, digest_enviado: bool = False) -> None:
         contagens = dict(contagens or {})

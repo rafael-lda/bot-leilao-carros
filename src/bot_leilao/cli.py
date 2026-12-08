@@ -30,6 +30,9 @@ def _parser() -> argparse.ArgumentParser:
     varredura.add_argument("--raiz", default=".", help="pasta com config/, dados/ e .env (padrão: a atual)")
     varredura.add_argument("--sem-pagos", action="store_true",
                            help="pula os leiloeiros de coleta paga (nível apify, ex.: Milan); sem custo no Apify")
+    varredura.add_argument("--uma-vez-por-dia", action="store_true",
+                           help="sai sem varrer se já houve varredura com resultado hoje; é o que deixa a "
+                                "tarefa agendada ter gatilho de inicialização sem varrer duas vezes no mesmo dia")
 
     cli_analise.registrar(sub)  # feature 006
 
@@ -52,6 +55,9 @@ def _imprimir_dry_run(resultado) -> None:
             print(bloco, end="\n\n")
     else:
         print("\nNenhum digest seria enviado.")
+    if resultado.cobranca:   # emenda de 2026-12-08: lotes com pregão perto e sem decisão
+        print("\nCobrança de triagem que seria enviada:")
+        print(resultado.cobranca, end="\n\n")
     for alerta in resultado.alertas:
         print(f"\nAlerta que seria enviado:\n{alerta}")
 
@@ -92,7 +98,8 @@ def principal(argv: Sequence[str] | None = None, deps: Dependencias | None = Non
             anterior(segredos)
 
     deps.ao_carregar_segredos = registrar_segredos
-    resultado = varrer(raiz, dry_run=args.dry_run, deps=deps, sem_pagos=args.sem_pagos)
+    resultado = varrer(raiz, dry_run=args.dry_run, deps=deps, sem_pagos=args.sem_pagos,
+                       uma_vez_por_dia=args.uma_vez_por_dia)
     if args.dry_run:
         _imprimir_dry_run(resultado)
     return resultado.codigo_saida

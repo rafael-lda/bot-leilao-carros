@@ -32,20 +32,38 @@ import bot_leilao.parsing.freitas  # noqa: F401
 import bot_leilao.parsing.milan  # noqa: F401
 import bot_leilao.parsing.vip  # noqa: F401
 from bot_leilao.coleta import registro
-from bot_leilao.coleta.claudio_kuss import BASE as BASE_KUSS
 from bot_leilao.coleta.copart import BASE as BASE_COPART
 from bot_leilao.coleta.copart import CABECALHOS_AJAX as CABECALHOS_COPART
 from bot_leilao.coleta.freitas import BASE as BASE_FREITAS
 from bot_leilao.coleta.modelos import Requisicao
 from bot_leilao.parsing import nucleo
 from bot_leilao.parsing.modelos import ContextoParsing, Lote
-from bot_leilao.parsing.normalizadores import normalizar_preco
+from bot_leilao.parsing.normalizadores import cidade_uf, normalizar_preco
 
 LIMITE_TEXTO = 8000
 CUSTO_PAGINA_APIFY_USD = 0.08   # medido na feature 005 (interfaces/apify.md)
 _LINK_KUSS = re.compile(r"/lance/(\d+)/\d+/(\d+)")
 _CAMBIO_VIP = re.compile(r"Câmbio\s+(Automático|Automatico|Automatizado|Manual|CVT)", re.IGNORECASE)
-_KM_VIP = re.compile(r"\bKM\s+([\d.]+)")
+# A km do carro vem com separador de milhar ("KM 228.227"). Exigir o separador evita casar com o endereço
+# do pátio, que traz quilômetro de rodovia ("RODOVIA BR 470 KM 17") quando o lote não informa a km.
+_KM_VIP = re.compile(r"\bKM\s+(\d{1,3}(?:\.\d{3})+)")
+# O endereço do pátio termina sempre no CEP; o rótulo seguinte ("Final da placa") varia de lote para lote.
+_LOCALIZACAO_VIP = re.compile(r"Localiza[\u00e7c][\u00e3a]o\s+(.{5,200}?CEP\s*:?\s*\d{5}-?\d{3})", re.IGNORECASE)
+# Emenda de 2026-12-08: a ficha do Vip publica tres coisas que a busca nao traz e que a triagem so via
+# quando alguem lia a pagina a olho. "Funcionando na Entrada: Nao" e reprova direta por
+# `aceitar_mecanica_com_problema: false` — foi o que reprovou o lote 47, que depois vendeu a 38% da FIPE.
+# No texto extraido a ficha e uma sequencia de "rotulo valor" sem separador, entao cada valor livre termina
+# onde comeca o rotulo seguinte: esta alternacao e a parada.
+_ROTULOS_VIP = (
+    "Localiza[\u00e7c][\u00e3a]o|Comitente|Proced[\u00eae]ncia|C[\u00e2a]mbio|Chave|Ar Condicionado"
+    "|Funcionando na Entrada|Dire[\u00e7c][\u00e3a]o|Trava|Vidro|Ver mais detalhes|Detalhes do Lote"
+    "|Quilometragem|Combust[\u00edi]vel|Final da placa|Motor|Ano/Modelo"
+)
+_FUNCIONANDO_VIP = re.compile(r"Funcionando na Entrada\s+(Sim|N[\u00e3a]o)\b", re.IGNORECASE)
+_PROCEDENCIA_VIP = re.compile(
+    rf"Proced[\u00eae]ncia\s+(.{{3,80}}?)\s*(?={_ROTULOS_VIP}|$)", re.IGNORECASE)
+_COMITENTE_VIP = re.compile(
+    rf"Comitente\s+(.{{2,60}}?)\s*(?={_ROTULOS_VIP}|$)", re.IGNORECASE)
 _LINK_FREITAS = re.compile(r"leilaoId=(\d+)&loteNumero=(\d+)")
 _MAIOR_LANCE_FREITAS = re.compile(r'id="hdMaiorLance"\s+value="([\d.,]+)"')
 # Situações que ainda recebem lance; qualquer outra, mostrada pelo site, é o fim do pregão.
@@ -85,6 +103,38 @@ def _cambio(texto: str) -> str | None:
         return None
     valor = achado.group(1).lower()
     return "CVT" if valor == "cvt" else ("manual" if valor == "manual" else "automático")
+
+
+def _patio_vip(texto: str) -> str | None:
+    """Cidade do pátio, pela "Localização" da página do anúncio.
+
+    O card da busca traz só a UF ("Local do Lote: PR"), e com ela a distância é desconhecida e o frete
+    fica "a confirmar". A página do lote traz o endereço completo, de onde sai a "Cidade - UF" que
+    `analise custo --patio` sabe transformar em km (tabela do custos.yaml, cache ou OSRM).
+    """
+    achado = _LOCALIZACAO_VIP.search(texto)
+    return cidade_uf(achado.group(1)) if achado else None
+
+
+def _ficha_vip(texto: str) -> dict:
+    """Campos da ficha do anúncio do Vip.
+
+    Emenda de 2026-12-08: além de câmbio, pátio e km, os três que a busca não traz e que decidem critério.
+    `funcionando_na_entrada` com "Não" reprova por `aceitar_mecanica_com_problema: false`; `procedencia` diz
+    se é recuperado de financiamento ou monta; `comitente` confirma o tipo de leilão.
+    """
+    campos = {"cambio": _cambio(texto), "patio": _patio_vip(texto)}
+    funcionando = _FUNCIONANDO_VIP.search(texto)
+    if funcionando:
+        campos["funcionando_na_entrada"] = funcionando.group(1).strip().capitalize()
+    for chave, padrao in (("procedencia", _PROCEDENCIA_VIP), ("comitente", _COMITENTE_VIP)):
+        achado = padrao.search(texto)
+        if achado:
+            campos[chave] = " ".join(achado.group(1).split())
+    km = _KM_VIP.search(texto)
+    if km:
+        campos["quilometragem"] = int(km.group(1).replace(".", ""))
+    return {k: v for k, v in campos.items() if v is not None}
 
 
 def _em_aberto(situacao: str) -> bool:
@@ -148,26 +198,31 @@ def _milan(conteudo: bytes, campos: dict) -> None:
         campos["resultado"] = _final(situacao, campos.get("lance_corrente"), "lance")
 
 
-def _resultado_kuss(cliente, nivel: str, evento: str, seq: str) -> str | None:
-    """Último lance do lote no evento (`op=T`). Depois do pregão o Kuss mostra só quem deu o último lance
-    ("PRESENCIAL" ou o apelido de quem deu online) e nunca o valor (evento 897, 2026-10-15). O apelido não sai daqui."""
-    resultado = cliente.requisitar(Requisicao(
-        "POST", f"{BASE_KUSS}/json_edital.php", dados={"op": "T", "leilaoID": evento, "loteado": "S"}, nivel=nivel,
-        cabecalhos={"X-Requested-With": "XMLHttpRequest", "Referer": f"{BASE_KUSS}/relacao-foto/{evento}"}))
-    if not resultado.ok:
+def _resultado_kuss(cliente, nivel: str, lote: Lote) -> str | None:
+    """Lance corrente e situação do pregão, por `json_lance_historico.php` com `loteado=S`.
+
+    Substitui a leitura por `json_edital.php` (`op=T`), que traz quem deu o último lance mas
+    devolve o valor vazio em quase todo lote — 7 dos 9 lotes da lista em 2026-11-06. Era daí
+    que saía "valor não divulgado pelo site" para lances que o site publica. Com `loteado=N` o
+    histórico também não vem: a resposta é só {"status": "Não loteado"}.
+
+    O apelido de quem deu o lance (`us`) continua não saindo daqui.
+    """
+    montar = getattr(registro.obter_adaptador("claudio-kuss-leiloes"), "requisicao_lance", None)
+    aplicar = getattr(nucleo.obter_parser("claudio-kuss-leiloes"), "aplicar_lance", None)
+    requisicao = montar(lote) if montar and aplicar else None
+    if requisicao is None:
+        return None
+    resposta = cliente.requisitar(replace(requisicao, nivel=nivel))
+    if not resposta.ok:
         return None
     try:
-        dados = json.loads(resultado.conteudo)
+        aplicar(lote, resposta.conteudo or b"")
     except ValueError:
         return None
-    item = next((v for v in dados.values() if isinstance(v, dict) and str(v.get("Q")) == seq), None)
-    if item is None:
+    if not lote.status_pregao:
         return None
-    usuario, valor = str(item.get("U") or "").strip(), str(item.get("V") or "").strip()
-    if not usuario:
-        return "sem lance"
-    quem = "presencial" if usuario.upper() == "PRESENCIAL" else "online"
-    return f"último lance {quem}; " + (f"R$ {valor}" if valor else "valor não divulgado pelo site")
+    return _final(lote.status_pregao, lote.lance_corrente, "último lance", "sem lance")
 
 
 def ler_pagina(id_canonico: str, link: str, cliente, niveis: Mapping[str, str] | None = None) -> dict:
@@ -187,11 +242,7 @@ def ler_pagina(id_canonico: str, link: str, cliente, niveis: Mapping[str, str] |
     if leiloeiro == "vip-leiloes":
         conteudo = buscar(Requisicao("GET", link))
         texto = _texto_html(conteudo)
-        campos = {"cambio": _cambio(texto)}
-        km = _KM_VIP.search(texto)
-        if km:
-            campos["quilometragem"] = int(km.group(1).replace(".", ""))
-        campos = {k: v for k, v in campos.items() if v is not None}
+        campos = _ficha_vip(texto)
         _vip(conteudo, campos)
     elif leiloeiro == "copart":
         numero = id_canonico.split(":", 1)[1]
@@ -223,7 +274,8 @@ def ler_pagina(id_canonico: str, link: str, cliente, niveis: Mapping[str, str] |
         nucleo.obter_parser(leiloeiro).aplicar_detalhe(lote, conteudo)
         campos = _campos(lote)
         if leiloeiro == "claudio-kuss-leiloes":
-            resultado = _resultado_kuss(cliente, nivel, lote.evento_id, lote.id_canonico.split(":", 1)[1])
+            resultado = _resultado_kuss(cliente, nivel, lote)
+            campos.update(_campos(lote))   # o histórico preenche lance_corrente
             if resultado:
                 campos["resultado"] = resultado
         elif leiloeiro == "freitas-leiloeiro":

@@ -16,6 +16,10 @@ ANO_MINIMO = 1900
 # Roadmap D-32: leiloeiros preenchem 0 ou 999.999 quando não sabem a km (carro sem chave, bateria arriada).
 # Nenhum carro de verdade roda 900 mil km, e 0 km é o "não informado" mais comum; os dois valem "desconhecida".
 KM_SENTINELA_MINIMO = 900_000
+_CEP_FINAL = re.compile(r"[-\s]*CEP\s*:?.*$", re.IGNORECASE)
+_TEM_LETRA = re.compile(r"[^\W\d_]")
+# Unidades da federação, para reconhecer o fim de um endereço ("..., COLOMBO, PR - CEP: 83412580").
+UFS = frozenset("AC AL AP AM BA CE DF ES GO MA MT MS MG PA PB PR PE PI RJ RN RS RO RR SC SE SP TO".split())
 
 
 def normalizar_preco(texto: str | None) -> Decimal | None:
@@ -86,3 +90,23 @@ def inteiro(texto: str | None) -> int | None:
         return None
     achado = _INTEIRO.search(texto)
     return int(achado.group()) if achado else None
+
+
+def cidade_uf(endereco: str | None) -> str | None:
+    """Cidade e UF no fim de um endereço, no formato que `analise custo --patio` e `Distancias` esperam.
+
+    "RUA CASTELO BRANCO, 480, CANGUIRI, COLOMBO, PR - CEP: 83412580" → "Colombo - PR".
+
+    Vários leiloeiros põem só a UF no card da busca ("PR") e o endereço completo na página do lote; sem a
+    cidade não há como estimar a distância até a base, e o frete fica "a confirmar". Devolve None quando o
+    fim do endereço não é uma UF conhecida: distância desconhecida é melhor que um palpite que vira
+    estimativa de frete errada.
+    """
+    sem_cep = _CEP_FINAL.sub("", endereco or "")
+    partes = [p.strip() for p in sem_cep.split(",") if p.strip()]
+    if len(partes) < 2 or partes[-1].upper() not in UFS:
+        return None
+    cidade = partes[-2]
+    if not _TEM_LETRA.search(cidade):
+        return None   # "RUA X, 480, PR": o penúltimo campo é o número, não a cidade
+    return f"{cidade.title()} - {partes[-1].upper()}"

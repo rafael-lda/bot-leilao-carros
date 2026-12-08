@@ -46,8 +46,10 @@ from bot_leilao.db.lotes import RepositorioLotes
 from bot_leilao.db.migracoes import migrar
 from bot_leilao.db.trava import Trava
 from bot_leilao.logsetup import mascarar
+from bot_leilao.analise.pendencias import InventarioDePendencias, LotePendente
 from bot_leilao.filtro.fluxo import FluxoFiltragem
 from bot_leilao.notificacao.alertas import AlertaPendente, processar_alertas
+from bot_leilao.notificacao.cobranca import CobrancaDeTriagem
 from bot_leilao.notificacao.digest import AlertaOperacional, item_de, montar_digest
 from bot_leilao.notificacao.relatorio import (DadosRelatorio, LoteRelatorio, acrescentar_monitoramento,
                                              gravar_relatorio, lote_de)
@@ -92,6 +94,7 @@ class ResultadoVarredura:
     execucao_id: str | None = None
     motivo: str | None = None
     digest: list[str] = field(default_factory=list)
+    cobranca: str | None = None      # emenda de 2026-12-08: lotes com pregão perto e sem decisão
     alertas: list[str] = field(default_factory=list)
     candidatos: list[str] = field(default_factory=list)
     em_semeadura: bool = False
@@ -125,8 +128,14 @@ class _Execucao:
 
 
 def varrer(raiz: Path, dry_run: bool = False, deps: Dependencias | None = None,
-           sem_pagos: bool = False) -> ResultadoVarredura:
-    """`sem_pagos`: pula os leiloeiros de nível pago (feature 005, D-100)."""
+           sem_pagos: bool = False, uma_vez_por_dia: bool = False) -> ResultadoVarredura:
+    """`sem_pagos`: pula os leiloeiros de nível pago (feature 005, D-100).
+
+    `uma_vez_por_dia` (emenda de 2026-12-08): sai sem varrer se já houve varredura com resultado hoje. É o que
+    permite à tarefa do Windows ter gatilho de inicialização além do de horário — em 13/11 e 27/11/2026 duas
+    sextas foram perdidas porque o PC estava desligado às 08:00 e o Agendador descartou a execução atrasada
+    quando o gatilho da segunda chegou primeiro.
+    """
     deps = deps or Dependencias()
     fuso = deps.fuso or datetime.now().astimezone().tzinfo
     dados = raiz / "dados"
@@ -151,6 +160,16 @@ def varrer(raiz: Path, dry_run: bool = False, deps: Dependencias | None = None,
             return _resultado("falha", motivo="banco_inacessivel")
 
         repo_exec = RepositorioExecucoes(con)
+        if uma_vez_por_dia and not dry_run:
+            meia_noite = inicio.astimezone(fuso).replace(hour=0, minute=0, second=0, microsecond=0)
+            if repo_exec.varreu_desde(meia_noite):
+                log.info("exec    | já houve varredura hoje; esta saiu sem varrer (--uma-vez-por-dia)")
+                execucao_id = repo_exec.registrar_recusa(inicio, "ja_varreu_hoje")
+                con.close()
+                # Fica como `recusada` no banco (o CHECK da coluna só aceita os quatro vereditos de sempre),
+                # mas o código de saída é 0: não varrer porque já se varreu não é erro nenhum.
+                return ResultadoVarredura(veredito="recusada", codigo_saida=0, execucao_id=execucao_id,
+                                          motivo="ja_varreu_hoje")
         modo = "dry_run" if dry_run else "normal"
         execucao_id = repo_exec.abrir(modo, inicio)
         estado = _Execucao()
@@ -176,6 +195,16 @@ def varrer(raiz: Path, dry_run: bool = False, deps: Dependencias | None = None,
         return saida
     finally:
         trava.liberar()
+
+
+def _pendencias(raiz: Path, fuso: tzinfo) -> list[LotePendente]:
+    """Emenda de 2026-12-08. Falha aqui fica no log: cobrar triagem é conveniência, não derruba a varredura."""
+    try:
+        caminho = raiz / PASTA_RELATORIOS / LISTA_MONITORAMENTO
+        return InventarioDePendencias(caminho, fuso).pendentes()
+    except Exception as erro:  # noqa: BLE001
+        log.warning("notif   | não consegui ler as pendências de triagem em %s: %s", LISTA_MONITORAMENTO, erro)
+        return []
 
 
 def _gravar_relatorio(raiz: Path, estado: "_Execucao", inicio_local: datetime, segundos: float) -> None:
@@ -344,21 +373,31 @@ def _executar(raiz: Path, dry_run: bool, deps: Dependencias, fuso: tzinfo, con, 
     estado.novos = [lote_de(c, nomes[c.lote.leiloeiro_id]) for c in filtragem.novos]
     digest = montar_digest([item_de(c, nomes[c.lote.leiloeiro_id]) for c in filtragem.novos], agora_local)
     estado.saida.digest = digest
+    # Emenda de 2026-12-08 (pedido do Rafael): a mensagem sai quando há lote novo **ou** quando um lote da
+    # lista tem pregão perto e ainda não tem decisão. Antes, dia sem novidade era dia sem mensagem — e foi
+    # assim que treze lotes automáticos dos modelos-alvo venceram sem triagem entre 17/11 e 08/12/2026.
+    cobranca = CobrancaDeTriagem().montar(_pendencias(raiz, fuso), agora_local, nomes)
+    estado.saida.cobranca = cobranca
+    mensagens = [*digest, *([cobranca] if cobranca else [])]
     notificador = None if dry_run else NotificadorTelegram(ambiente.telegram_token, ambiente.telegram_chat_id,
                                                            deps.transporte_telegram, dormir=deps.dormir)
     envio_falhou = None
     try:
-        if digest and notificador is not None:
-            envio = notificador.enviar(digest)
+        if mensagens and notificador is not None:
+            envio = notificador.enviar(mensagens)
             if envio.ok:
-                fluxo.confirmar_notificacao(filtragem.novos, deps.agora())
-                estado.digest_enviado = True
+                # `digest_enviado` continua querendo dizer "os lotes novos foram avisados": numa mensagem que
+                # é só cobrança não há o que confirmar, e nada entra na lista por conta dela.
+                if filtragem.novos:
+                    fluxo.confirmar_notificacao(filtragem.novos, deps.agora())
+                    estado.digest_enviado = True
                 estado.telegram = "enviado"
-                log.info("notif   | digest enviado: %d lote(s), %d mensagem(ns)", len(filtragem.novos), len(digest))
+                log.info("notif   | telegram enviado: %d lote(s) novo(s), %d mensagem(ns)%s",
+                         len(filtragem.novos), len(mensagens), "; com cobrança de triagem" if cobranca else "")
             else:
                 envio_falhou = envio.erro
                 estado.telegram = f"não enviado: {envio.erro}"
-                log.error("notif   | digest não enviado; os lotes voltam na próxima execução: %s", envio.erro)
+                log.error("notif   | telegram não enviado; os lotes voltam na próxima execução: %s", envio.erro)
 
         # Alertas: quebra por leiloeiro e falha geral (EC-08 do agendador).
         pendentes = _alertas(incluidos, respostas, parsings, agora_local)

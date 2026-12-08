@@ -100,3 +100,49 @@ def _arquivo_completo() -> str:
     return ("cidade_base: Londrina - PR\nuf_base: PR\ncomissao_percentual: 5\ndespesa_padrao: 2650\n"
             "frete_por_km: 4.50\ntransferencia_mesmo_estado: 450\ntransferencia_outro_estado: 650\n"
             "reparos_reserva: 2000\nrevenda_percentual_fipe: 85\nmargem_percentual: 10\n")
+
+
+# Folga = lance maximo - lance: a conta que decide o lance, e que o Rafael fazia de cabeca.
+
+
+def test_folga_e_o_que_ainda_cabe_de_lance(custos):
+    resultado = calcular(custos, lance=Decimal("61000"), despesa=Decimal("2650"), km=380, documento_uf="SC",
+                         fipe=Decimal("99011"))
+    assert resultado["lance_maximo"] == Decimal("66189")
+    assert resultado["folga"] == Decimal("5189"), "66.189 - 61.000"
+
+
+def test_folga_negativa_quando_o_lance_passou_do_maximo(custos):
+    resultado = calcular(custos, lance=Decimal("70000"), despesa=Decimal("2650"), km=380, documento_uf="SC",
+                         fipe=Decimal("99011"))
+    assert resultado["folga"] == Decimal("-3811"), "lance acima do maximo tem de aparecer como negativo"
+
+
+def test_sem_fipe_nao_ha_folga(custos):
+    assert calcular(custos, lance=Decimal("61000"), km=380)["folga"] is None
+
+
+# frete_maximo: criterio desligado por padrao (100000), porque frete caro com lance baixo ainda pode compensar.
+
+
+def test_frete_maximo_ausente_do_arquivo_vem_desligado(raiz, custos):
+    assert custos.frete_maximo == Decimal("100000")
+    resultado = calcular(custos, lance=Decimal("10000"), km=2918, documento_uf="MA")
+    assert resultado["parcelas"]["frete"] == Decimal("13131")
+    assert resultado["frete_acima_do_maximo"] is False
+    assert not [a for a in resultado["avisos"] if "frete_maximo" in a]
+
+
+def test_frete_acima_do_maximo_avisa_sem_derrubar_o_calculo(raiz):
+    escrever(raiz / "config" / "custos.yaml", _arquivo_completo() + "frete_maximo: 5000\n")
+    custos = carregar_custos(raiz / "config" / "custos.yaml")
+    resultado = calcular(custos, lance=Decimal("8000"), km=2918, documento_uf="MA", fipe=Decimal("37876"))
+    assert resultado["frete_acima_do_maximo"] is True
+    assert any("acima do frete_maximo" in a for a in resultado["avisos"])
+    assert resultado["total"] == Decimal("26831"), "o aviso nao muda a conta"
+
+
+def test_frete_maximo_invalido_e_erro_citando_o_campo(raiz):
+    escrever(raiz / "config" / "custos.yaml", _arquivo_completo() + "frete_maximo: caro\n")
+    with pytest.raises(ErroCustos, match="frete_maximo"):
+        carregar_custos(raiz / "config" / "custos.yaml")

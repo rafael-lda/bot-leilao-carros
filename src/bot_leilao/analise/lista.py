@@ -16,21 +16,35 @@ from pathlib import Path
 
 SEPARADOR = "\n---\n"
 ARQUIVO_DESCARTADOS = "lotes-descartados.md"
+ARQUIVO_ENCERRADOS = "lotes-encerrados.md"
 CABECALHO_DESCARTADOS = (
     "# Lotes descartados\n\n"
     "Lotes tirados de `lotes-a-monitorar.md` pela triagem (skill `analisar-lotes`), com o motivo e a evidência.\n"
     "Para devolver um lote à lista: `python -m bot_leilao analise devolver <número>`, ou peça ao agente.\n"
 )
+CABECALHO_ENCERRADOS = (
+    "# Lotes encerrados\n\n"
+    "Pregões que já aconteceram, tirados de `lotes-a-monitorar.md` por "
+    "`python -m bot_leilao analise arquivar`.\n"
+    "Ficam aqui com todos os dados (resultado, FIPE, % da FIPE) para estudar preço de arremate: é o "
+    "histórico\nque calibra o teto de cada alvo. Nada aqui está disponível para lance.\n"
+)
 # "encerrado" (emenda de 2026-10-16, D-124): o pregão acabou; o lote fica na lista como registro, com o resultado.
 VEREDITOS = ("aprovado", "a-confirmar", "reprovado", "encerrado")
 # Ajuste de 2026-10-15: campos que a skill pode gravar fora da triagem e do custo. Emenda do mesmo dia (RF-14, D-121):
 # na reconferência dos "a confirmar", o lance e a data do pregão lidos no site.
-CAMPOS_ANOTAVEIS = ("Câmbio", "Resultado do pregão", "Lance atual", "Pregão")
+# Emenda de 2026-11-07 (pedido do Rafael): a skill passa a buscar no site todo campo que falta e a gravar de
+# onde o dado veio. `Km` e `Procedência` (financiamento, sinistro, média/grande monta) decidem critério;
+# `Lance de arremate` guarda o valor final do pregão; `Reaparição` liga o lote ao carro que já não vendeu.
+CAMPOS_ANOTAVEIS = ("Câmbio", "Resultado do pregão", "Lance atual", "Pregão", "Pátio", "Km",
+                    "Procedência", "Lance de arremate", "Reaparição")
 _TITULO = re.compile(r"^### (\d+)\. (.*?)(?: — (\S+))?\s*$", re.M)
 _ID = re.compile(r"<!-- lote: (.+?) -->")
 _CAMPO = re.compile(r"^- \*\*(.+?):\*\* ?(.*)$", re.M)
 _REAIS = re.compile(r"R\$ ([\d.]+)")
 _DATADO = re.compile(r"^(Triagem|Descartado)(?: em| \()\s*([\d/]+)\)?$")
+# Marca do Rafael no topo do bloco (`**MONITORAR**`): linha inteira, em negrito e caixa alta.
+_MARCA = re.compile(r"^\*\*[A-ZÁÂÃÀÉÊÍÓÔÕÚÇ0-9 ]+\*\*\s*$")
 
 
 class ErroLista(Exception):
@@ -152,9 +166,54 @@ def devolver(caminho: Path, numero: int) -> None:
     _gravar(origem, cab_d, blocos_d[:i] + blocos_d[i + 1:])
 
 
+def arquivar(caminho: Path, numeros: list[int] | None = None) -> dict:
+    """Move os blocos **encerrados** para `lotes-encerrados.md`, com todos os dados.
+
+    Emenda de 2026-11-08 (pedido do Rafael): a skill arquiva no fim de toda triagem, sem esperar comando. A lista
+    `lotes-a-monitorar.md` mostra só o que ainda pode ser arrematado; o preço de arremate não se perde, fica aqui
+    com resultado, FIPE e % da FIPE. `numeros=None` arquiva todos os encerrados; com a lista, só os pedidos — é
+    assim que um encerrado fica na lista quando o Rafael pede para segurá-lo. Um lote que não está encerrado é
+    ignorado, não movido: a triagem é quem decide o veredito.
+
+    Devolve {"movidos": [...], "ignorados": [{"numero": n, "motivo": ...}]}; não renumera nada.
+    """
+    cabecalho, blocos = _partes(caminho)
+    pedidos = None if numeros is None else list(dict.fromkeys(numeros))
+    movidos, ignorados, restantes, arquivados = [], [], [], []
+    numeros_na_lista = set()
+    for texto in blocos:
+        bloco = _bloco(texto)
+        if bloco is None:
+            restantes.append(texto)
+            continue
+        numeros_na_lista.add(bloco.numero)
+        encerrado = (bloco.campos.get("Triagem") or "").strip().startswith("encerrado")
+        pedido = pedidos is None or bloco.numero in pedidos
+        if pedido and encerrado:
+            arquivados.append(texto)
+            movidos.append(bloco.numero)
+        else:
+            if pedido and pedidos is not None:
+                ignorados.append({"numero": bloco.numero, "motivo": "não está encerrado"})
+            restantes.append(texto)
+    for numero in pedidos or []:
+        if numero not in numeros_na_lista:
+            ignorados.append({"numero": numero, "motivo": "não está na lista"})
+    if arquivados:
+        destino = caminho.with_name(ARQUIVO_ENCERRADOS)
+        cab_e, blocos_e = _partes(destino) if destino.exists() else (CABECALHO_ENCERRADOS, [])
+        _gravar(destino, cab_e, [*blocos_e, *arquivados])
+        _gravar(caminho, cabecalho, restantes)
+    return {"movidos": movidos, "ignorados": sorted(ignorados, key=lambda i: i["numero"]),
+            "destino": ARQUIVO_ENCERRADOS}
+
+
 def anotar_campo(caminho: Path, numero: int, campo: str, valor: str) -> None:
-    """Grava um campo do bloco (câmbio deduzido, resultado do pregão, lance atual, pregão): substitui a linha se ela
-    existe, senão a insere antes de `- **Link:**`."""
+    """Grava um campo do bloco (câmbio deduzido, resultado do pregão, lance atual, pregão, pátio): substitui a
+    linha se ela existe, senão a insere antes de `- **Link:**`.
+
+    `Pátio` é anotável porque vários leiloeiros põem só a UF no card da busca e o endereço completo na
+    página do lote: sem a cidade não há distância, e sem distância o frete fica fora do custo."""
     if campo not in CAMPOS_ANOTAVEIS:
         raise ErroLista(f"campo '{campo}' não pode ser anotado; aceitos: {', '.join(CAMPOS_ANOTAVEIS)}")
     if not (valor or "").strip():
@@ -166,6 +225,89 @@ def anotar_campo(caminho: Path, numero: int, campo: str, valor: str) -> None:
     else:
         blocos[i] = _inserir_antes_do_link(blocos[i], f"- **{campo}:** {valor.strip()}")
     _gravar(caminho, cabecalho, blocos)
+
+
+# Marcas escritas pelos leiloeiros antes do modelo ("NISSAN/KICKS", "I/RENAULT FLUENCE", "IMP NISSAN/SENTRA").
+_MARCAS_NO_TITULO = ("NISSAN", "RENAULT", "HYUNDAI", "CHEVROLET", "FIAT", "VOLKSWAGEN", "VW", "FORD", "TOYOTA",
+                     "HONDA", "JEEP", "PEUGEOT", "CITROEN", "MITSUBISHI", "KIA", "CAOA", "CHERY")
+_SEM_ACENTO = str.maketrans("ÁÂÃÀÉÊÍÓÔÕÚÜÇ", "AAAAEEIOOOUUC")
+
+
+def _modelo(titulo: str) -> str:
+    """Modelo e versão comparáveis entre leiloeiros: "I/RENAULT FLUENCE DYN20A" e "Renault Fluence Dyn20A" viram
+    "FLUENCE DYN20A".
+
+    Cada leiloeiro escreve o mesmo carro de um jeito: prefixo de importado, marca junto do modelo, caixa e
+    pontuação diferentes. Sem igualar isso não há como notar que dois lotes são o mesmo carro.
+    """
+    texto = (titulo or "").upper().translate(_SEM_ACENTO)
+    texto = re.sub(r"\bANO \d{4}/\d{4}\b|\bIMP\b|\bI/", " ", texto)
+    for marca in _MARCAS_NO_TITULO:
+        texto = re.sub(r"\b" + marca + r"\b", " ", texto)
+    return " ".join(re.sub(r"[^A-Z0-9]+", " ", texto).split())
+
+
+def _placa(campos: dict) -> str | None:
+    """Final de placa mascarado do campo Documento ("Placa G\\_\\_-\\_\\_\\_5" → "G_ _-_ _ _5" sem os escapes)."""
+    achado = re.search(r"Placa\s+([^\s,;]+)", campos.get("Documento") or "")
+    return achado.group(1).replace("\\", "") if achado else None
+
+
+def _km(campos: dict) -> int | None:
+    achado = re.search(r"([\d.]+)\s*km", campos.get("Km") or "", re.IGNORECASE)
+    return int(achado.group(1).replace(".", "")) if achado else None
+
+
+def reaparicoes(caminho: Path) -> list[dict]:
+    """Grupos de lotes que são o mesmo carro: mesmo modelo e ano, com a mesma km ou o mesmo final de placa.
+
+    Um carro que não vende volta em outro evento, com outro número de lote e outro link, então o link antigo
+    morre e só o cruzamento acha a volta. Exigir modelo e ano iguais junto com a km (ou a placa) evita o falso
+    positivo da máscara: finais de placa como "F\\_\\_-\\_\\_\\_2" se repetem entre carros diferentes.
+
+    Devolve um grupo por carro, com `lotes` em ordem e o `motivo` do casamento, para a skill anotar
+    `Reaparição` em cada bloco e contar no resumo.
+    """
+    grupos: dict[tuple, list] = {}
+    for bloco in ler_lista(caminho):
+        modelo, ano = _modelo(bloco.titulo), bloco.ano
+        if not modelo or not ano:
+            continue
+        for motivo, marca in (("mesma km", _km(bloco.campos)), ("mesmo final de placa", _placa(bloco.campos))):
+            if marca is not None:
+                grupos.setdefault((modelo, ano, motivo, marca), []).append(bloco)
+    vistos: set[tuple] = set()
+    achados = []
+    for (modelo, ano, motivo, marca), blocos in grupos.items():
+        numeros = tuple(sorted(b.numero for b in blocos))
+        if len(numeros) < 2 or numeros in vistos:
+            continue
+        vistos.add(numeros)
+        achados.append({"modelo": modelo, "ano": ano, "motivo": motivo, "marca": str(marca),
+                        "lotes": list(numeros),
+                        "titulos": {b.numero: b.titulo for b in sorted(blocos, key=lambda b: b.numero)}})
+    return sorted(achados, key=lambda g: g["lotes"])
+
+
+def destacar(caminho: Path, numero: int, marca: str | None = "MONITORAR") -> str | None:
+    """Põe (ou tira) uma marca em caixa alta na primeira linha do bloco, logo abaixo do título.
+
+    Serve para o Rafael varrer a lista de relance e achar os lotes que ele quer acompanhar de perto; é dele, não
+    da triagem, e por isso não é um veredito nem um campo `- **Campo:** valor`. Fica acima do `<!-- lote: -->`
+    para não entrar no `campos` do bloco e para sobreviver a qualquer reescrita de campo.
+
+    `marca=None` tira a marca. Devolve a marca gravada, ou None quando foi removida.
+    """
+    marca = (marca or "").strip().upper() or None
+    cabecalho, blocos = _partes(caminho)
+    i = _indice(blocos, numero, caminho)
+    linhas = [l for l in blocos[i].splitlines(keepends=True) if not _MARCA.match(l)]
+    if marca is not None:
+        titulo = next(j for j, l in enumerate(linhas) if l.startswith("### "))
+        linhas.insert(titulo + 1, f"\n**{marca}**\n")
+    blocos[i] = "".join(linhas)
+    _gravar(caminho, cabecalho, blocos)
+    return marca
 
 
 # --- Anotação de custo (D-117) --------------------------------------------------------------------------
@@ -180,6 +322,18 @@ def _percentual(parte: Decimal, todo: Decimal) -> int:
     return int((parte / todo * 100).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
 
 
+def _com_sinal(valor) -> str:
+    """Reais com o sinal à mostra: folga negativa é aviso, não pode sair parecendo valor positivo."""
+    numero = Decimal(str(valor))
+    return ("-" + reais(-numero)) if numero < 0 else reais(numero)
+
+
+def _faixa(valores: list, escrever) -> str:
+    """Um valor, ou a faixa entre o menor e o maior quando a versão da FIPE ainda não está decidida."""
+    menor, maior = min(valores), max(valores)
+    return escrever(menor) if menor == maior else f"{escrever(menor)} a {escrever(maior)}"
+
+
 def _trocar_campo(texto: str, campo: str, valor: str) -> str:
     padrao = re.compile(rf"^- \*\*{re.escape(campo)}:\*\*.*$", re.M)
     novo = f"- **{campo}:** {valor}"
@@ -188,15 +342,21 @@ def _trocar_campo(texto: str, campo: str, valor: str) -> str:
 
 def anotar_custo(caminho: Path, numero: int, dados: dict) -> None:
     """Preenche FIPE, % da FIPE do lance ao entrar, Despesas admin. (se vazia), Frete, Manutenções, Valor estimado
-    na garagem e Lance máximo. `dados`: {"fipe": {...} | None, "candidatas": {...} | None, "custo": {...} | None}."""
+    na garagem, Lance máximo e Folga.
+
+    `dados`: {"fipe": {...} | None, "candidatas": {...} | None, "custo": {...} | [{...}, ...] | None,
+    "suposta": bool}. Em `custo` cabe mais de um cenário (a versão mais barata e a mais cara, quando a versão da
+    FIPE é desconhecida): o total é o mesmo nos dois, e o % da FIPE, o lance máximo e a folga saem como faixa.
+    """
     cabecalho, blocos = _partes(caminho)
     i = _indice(blocos, numero, caminho)
     texto = blocos[i]
     fipe, candidatas, custo = dados.get("fipe"), dados.get("candidatas"), dados.get("custo")
     valor_fipe = Decimal(str(fipe["valor"])) if fipe else None
     if fipe:
+        origem = ", FIPE fora do ar: valor guardado" if fipe.get("cache_desatualizado") else ""
         texto = _trocar_campo(texto, "FIPE", f"{reais(valor_fipe)} — {fipe['versao']} ({fipe['codigo']}, "
-                                             f"{fipe['mes_referencia']})")
+                                             f"{fipe['mes_referencia']}{origem})")
         lance = _lance_ao_entrar(texto)
         if lance is not None:
             texto = _trocar_campo(texto, "Lance ao entrar",
@@ -204,28 +364,44 @@ def anotar_custo(caminho: Path, numero: int, dados: dict) -> None:
     elif candidatas and candidatas.get("candidatas"):
         opcoes = "; ".join(f"{c['versao']} {reais(c['valor'])} ({c['codigo']})" for c in candidatas["candidatas"])
         texto = _trocar_campo(texto, "FIPE", f"_a escolher_: {opcoes} — {candidatas['mes_referencia']}")
-    if custo:
-        p = custo["parcelas"]
+    cenarios = [c for c in (custo if isinstance(custo, list) else [custo]) if c]
+    if cenarios:
+        # Mais de um cenário = a versão da FIPE ainda não está decidida: as parcelas e o total não dependem da
+        # FIPE, só o % da FIPE, o lance máximo e a folga, que então saem como faixa e marcados como suposta.
+        base = cenarios[0]
+        suposta = len(cenarios) > 1 or bool(dados.get("suposta"))
+        p = base["parcelas"]
         campos = _bloco(texto).campos
         if not campos.get("Despesas admin.") and p.get("despesa") is not None:
             sufixo = " (padrão)" if p.get("despesa_padrao") else ""
             texto = _trocar_campo(texto, "Despesas admin.", reais(p["despesa"]) + sufixo)
         if p.get("frete") is not None:
             por_km = f"{Decimal(str(p['frete_por_km'])):.2f}".replace(".", ",")
-            texto = _trocar_campo(texto, "Frete", f"{reais(p['frete'])} ({p['frete_km']} km × R$ {por_km}, estimativa)")
+            frete = f"{reais(p['frete'])} ({p['frete_km']} km × R$ {por_km}, estimativa)"
+            if base.get("frete_acima_do_maximo"):
+                frete += " — ACIMA DO FRETE MÁXIMO"
+            texto = _trocar_campo(texto, "Frete", frete)
         manutencoes = f"{reais(p['reparos'])} (reserva)"
         if p.get("reparos_extra"):
             manutencoes += f" + {reais(p['reparos_extra'])} ({p.get('motivo_reparos')})"
         texto = _trocar_campo(texto, "Manutenções", manutencoes)
-        garagem = reais(custo["total"])
-        if custo.get("percentual_fipe") is not None:
-            garagem += f" ({custo['percentual_fipe']}% da FIPE)"
+        garagem = reais(base["total"])
+        percentuais = [c["percentual_fipe"] for c in cenarios if c.get("percentual_fipe") is not None]
+        if percentuais:
+            garagem += f" ({_faixa(percentuais, lambda v: str(v) + chr(37))} da FIPE)"
         texto = _trocar_campo(texto, "Valor estimado na garagem", garagem)
         texto = _sem_linhas(texto, "- **Lance máximo (")
-        if custo.get("lance_maximo") is not None:
-            linha = f"- **Lance máximo (margem {custo['margem_percentual']}%):** {reais(custo['lance_maximo'])}"
-            texto = re.sub(r"^(- \*\*Valor estimado na garagem:\*\*.*)$", lambda m: m.group(1) + "\n" + linha, texto,
-                           count=1, flags=re.M)
+        texto = _sem_linhas(texto, "- **Folga:**")
+        maximos = [Decimal(str(c["lance_maximo"])) for c in cenarios if c.get("lance_maximo") is not None]
+        if maximos:
+            sufixo = " — versão suposta" if suposta else ""
+            linhas = [f"- **Lance máximo (margem {base['margem_percentual']}%):** "
+                      f"{_faixa(maximos, reais)}{sufixo}"]
+            folgas = [m - Decimal(str(p["lance"])) for m in maximos]
+            aviso = " — LANCE ACIMA DO MÁXIMO" if min(folgas) < 0 else sufixo
+            linhas.append(f"- **Folga:** {_faixa(folgas, _com_sinal)}{aviso}")
+            texto = re.sub(r"^(- \*\*Valor estimado na garagem:\*\*.*)$",
+                           lambda m: m.group(1) + "\n" + "\n".join(linhas), texto, count=1, flags=re.M)
     blocos[i] = texto
     _gravar(caminho, cabecalho, blocos)
 

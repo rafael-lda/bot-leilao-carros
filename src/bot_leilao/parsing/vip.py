@@ -19,6 +19,11 @@ LEILOEIRO_ID = "vip-leiloes"
 SITUACAO_ABERTA = "aberto para lances"
 _ID_ANUNCIO = re.compile(r"-(\d+)/?(?:[?#].*)?$")
 _TOTAL = re.compile(r"\d+")
+# Em 16/11/2026 o Vip trocou o `<h1>` do título do card por `<h3 class="mb-0">` e manteve todo o resto do
+# card igual; a varredura daquele dia leu os 139 lotes e descartou os 139 por falta de modelo e ano. O nível
+# do cabeçalho não carrega significado nenhum aqui, então aceite qualquer um: a próxima troca de tag não
+# derruba a leitura de novo. A ordem do documento decide qual vem, e há um só cabeçalho por card.
+_TITULO = ".anc-title h1, .anc-title h2, .anc-title h3, .anc-title h4, .anc-title h5, .anc-title h6"
 
 
 def _texto(no: Tag | None) -> str | None:
@@ -70,7 +75,7 @@ class ParserVip:
         achado_id = _ID_ANUNCIO.search(href or "")
         id_canonico = f"{LEILOEIRO_ID}:{achado_id.group(1)}" if achado_id else None
 
-        titulo_bruto = _texto(card.select_one(".anc-title h1")) or ""
+        titulo_bruto = _texto(card.select_one(_TITULO)) or ""
         modelo_bruto, _, anos_bruto = titulo_bruto.rpartition(" - ")
         if not modelo_bruto:
             modelo_bruto, anos_bruto = titulo_bruto, ""

@@ -41,6 +41,8 @@ class Lote:
     fipe: Decimal | None = None
     # Feature 005 (data-delta §1.1): "automático", "manual" ou "CVT", quando o leiloeiro informa. Não filtra.
     cambio: str | None = None
+    # Situação do pregão como o leiloeiro publica ("CONDICIONAL", "VENDIDO", "ACEITANDO OFERTAS").
+    status_pregao: str | None = None
 
 
 @dataclass

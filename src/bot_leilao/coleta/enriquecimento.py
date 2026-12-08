@@ -28,6 +28,29 @@ class ResultadoEnriquecimento:
     sucatas: int = 0
     falhas: int = 0
     acima_do_teto: int = 0   # feature 005: deixou de casar com o alvo depois do detalhe (D-98)
+    falhas_lance: int = 0    # o detalhe veio, só o lance corrente não
+
+
+def _executar(cliente: ClienteHTTP, lote, nivel: str, adaptador, parser,
+              montar_em: str, aplicar_em: str) -> tuple[bool, Exception | None]:
+    """Roda um par (montar requisição, aplicar resposta) de um leiloeiro.
+
+    `(False, None)`: o leiloeiro não participa deste passo. `(True, None)`: lido e aplicado.
+    `(False, erro)`: a requisição ou a leitura falhou — quem chama decide o que fazer.
+    """
+    montar = getattr(adaptador, montar_em, None)
+    aplicar = getattr(parser, aplicar_em, None)
+    requisicao = montar(lote) if montar and aplicar else None
+    if requisicao is None:
+        return False, None
+    try:
+        resposta = cliente.requisitar(replace(requisicao, nivel=nivel))
+        if not resposta.ok:
+            raise RuntimeError(f"{resposta.veredito.value}: {resposta.motivo}")
+        aplicar(lote, resposta.conteudo or b"")
+    except Exception as erro:  # noqa: BLE001 — D-49: avisar incompleto é melhor que perder o lote
+        return False, erro
+    return True, None
 
 
 def enriquecer(candidatos: Sequence[Candidato], cliente: ClienteHTTP, adaptadores: Mapping[str, object],
@@ -37,25 +60,29 @@ def enriquecer(candidatos: Sequence[Candidato], cliente: ClienteHTTP, adaptadore
     resultado = ResultadoEnriquecimento()
     for candidato in candidatos:
         lote = candidato.lote
-        montar = getattr(adaptadores.get(lote.leiloeiro_id), "requisicao_detalhe", None)
-        aplicar = getattr(parsers.get(lote.leiloeiro_id), "aplicar_detalhe", None)
-        requisicao = montar(lote) if montar and aplicar else None
-        if requisicao is None:
-            resultado.novos.append(candidato)
-            continue
-        requisicao = replace(requisicao, nivel=niveis.get(lote.leiloeiro_id, "script"))
-        try:
-            resposta = cliente.requisitar(requisicao)
-            if not resposta.ok:
-                raise RuntimeError(f"{resposta.veredito.value}: {resposta.motivo}")
-            aplicar(lote, resposta.conteudo or b"")
-        except Exception as erro:  # noqa: BLE001 — D-49: avisar sem observações é melhor que perder o lote
+        nivel = niveis.get(lote.leiloeiro_id, "script")
+        adaptador, parser = adaptadores.get(lote.leiloeiro_id), parsers.get(lote.leiloeiro_id)
+        leu_detalhe, erro = _executar(cliente, lote, nivel, adaptador, parser,
+                                      "requisicao_detalhe", "aplicar_detalhe")
+        if erro is not None:
             lote.detalhe_lido = False
             resultado.falhas += 1
             resultado.novos.append(candidato)
             log.warning("enriq   | %s | detalhe não lido, o lote segue sem observações: %s", lote.id_canonico, erro)
             continue
-        resultado.detalhados += 1
+        if leu_detalhe:
+            resultado.detalhados += 1
+        # Lance corrente e situação do pregão: passo opcional e independente do detalhe (só o
+        # Kuss o implementa hoje). Falhar aqui não perde o lote nem o detalhe que já foi lido.
+        leu_lance, erro_lance = _executar(cliente, lote, nivel, adaptador, parser,
+                                          "requisicao_lance", "aplicar_lance")
+        if erro_lance is not None:
+            resultado.falhas_lance += 1
+            log.warning("enriq   | %s | lance não lido, o lote segue sem lance corrente: %s",
+                        lote.id_canonico, erro_lance)
+        if not (leu_detalhe or leu_lance):
+            resultado.novos.append(candidato)
+            continue
         if lote.retirado:
             resultado.retirados += 1
             log.info("enriq   | %s | retirado segundo o detalhe; não será avisado", lote.id_canonico)

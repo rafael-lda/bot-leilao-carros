@@ -10,6 +10,46 @@ transferencia_outro_estado: 650   # documento de outro estado (vistoria, talvez 
 reparos_reserva: 2000             # colchão por carro
 revenda_percentual_fipe: 85       # carro de leilão revende 10 a 20% abaixo da FIPE
 margem_percentual: 10             # lucro desejado, sobre o custo na garagem
+# Frete acima disso vira aviso no cálculo (e a skill marca o lote). 100000 = critério desligado:
+# o Rafael não quer triar por frete, porque frete caro com lance muito baixo ainda pode compensar.
+frete_maximo: 100000
 # Distância do pátio até a cidade base, em km (ida). Opcional: vence o cálculo automático.
 distancias: {}
 #  "Curitiba - PR": 386
+
+# ----------------------------------------------------------------------------------------------------
+# Calibração de 2026-12-08: por que a margem fica em 10%
+# ----------------------------------------------------------------------------------------------------
+# Em 10/11/2026 o lote 43 (Fluence PRI 20A 2013, FIPE R$ 40.088) fechou em R$ 22.000 — R$ 339 acima do
+# lance máximo que estes valores calcularam, R$ 21.661. A tentação é baixar a margem. Não é o caminho,
+# e as contas mostram por quê (mesmo lote, mesmas despesas):
+#
+#   margem 10%  ->  R$ 21.661   perde por R$ 339
+#   margem  9%  ->  R$ 21.931   perde por R$  69     <- 1 ponto de margem não resolve
+#   margem  8%  ->  R$ 22.207   fecha
+#
+# Ou seja, fechar pela margem custa 2 pontos inteiros. Já corrigir uma premissa que é chute declarado
+# fecha o mesmo lote com a margem intacta em 10%:
+#
+#   frete R$ 4,50 -> R$ 3,00/km (orçamento real)  ->  R$ 22.211   fecha
+#   revenda 85% -> 87% da FIPE                    ->  R$ 22.355   fecha
+#
+# Por isso: `frete_por_km` e `revenda_percentual_fipe` são os números a melhorar, com medição. A margem é
+# o que paga o trabalho — 10% sobre ~R$ 31.000 são ~R$ 3.100 por carro; a 5% o negócio não se paga.
+#
+# Onde o teto cai, em % da FIPE: os custos fixos (despesa, frete, transferência, reparos ~ R$ 7-8 mil)
+# pesam mais num carro barato, então o teto sai mais baixo nele. Medido: 54% da FIPE num Fluence de
+# R$ 40 mil, 63-65% num Kicks de R$ 73-80 mil.
+#
+# Arremate real medido em 28 lotes encerrados (detalhe em 1OUTPUT/lotes-encerrados.md):
+#   Fluence  33, 39, 48, 55, 56%   -> o teto de 54% entra no mercado
+#   Sentra   40, 57%
+#   Versa    26, 56, 59%
+#   Duster   51%
+#   Kicks    52, 63, 64, 66, 73, 73%  -> o teto de 63-65% pega o terço de baixo
+#
+# E o dado que importa mais que a margem: dos 3 lotes com teto e arremate conhecidos, 1 (lote 37, Kicks
+# SV CVT, arrematado a 63% com teto de 64%) CABIA e não recebeu lance nosso; e os lotes 53 e 60 (Fluence
+# DYN20A 2014, teto ~R$ 22.000) fecharam SEM UM ÚNICO LICITANTE, com abertura em R$ 11.000 e R$ 14.500.
+# O que tirou o Rafael desses carros não foi o corte: foi não estar no leilão. Daí a cobrança de triagem
+# no digest (emenda de 2026-12-08, bot_leilao/notificacao/cobranca.py).

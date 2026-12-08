@@ -13,6 +13,9 @@
 .claude/multiagents-debate-loop/
 loops/
 
+# Preferências locais do Claude (kit i-have-adhd em C:\SKILLS)
+CLAUDE.local.md
+
 # Segredos — credenciais dos leiloeiros e token do bot
 .env
 *.env

@@ -172,3 +172,29 @@ def test_patio_vem_do_local_do_card(parser, ler_fixture):
     """Feature 003, D-69: o "Local:" do card vira o pátio do lote."""
     (lote,) = parser.extrair(ler_fixture("vip/busca_um_resultado.html"), CTX).lotes
     assert lote.patio == "SC"
+
+
+# Quebra de 16/11/2026: o Vip trocou o `<h1>` do título do card por `<h3 class="mb-0">`. O card continuou
+# sendo encontrado, então a varredura não falhou — leu 139 lotes e descartou os 139 por falta de modelo e
+# ano, com o detector de quebra avisando no Telegram. O nível do cabeçalho não significa nada para nós.
+
+
+@pytest.mark.parametrize("tag", ["h1", "h2", "h3", "h4", "h5", "h6"])
+def test_titulo_sai_de_qualquer_nivel_de_cabecalho(parser, ler_fixture, tag):
+    html = ler_fixture("vip/busca_um_resultado.html").decode("utf-8")
+    trocado = html.replace("<h1 ", f"<{tag} ").replace("<h1>", f"<{tag}>").replace("</h1>", f"</{tag}>")
+    assert (tag == "h1") or ("<h1" not in trocado), "a fixture tem o título em h1; a troca precisa pegar"
+
+    (sentra,) = parser.extrair(trocado.encode("utf-8"), CTX).lotes
+    assert sentra.modelo == "sentra 20s flex", "modelo é campo obrigatório: sem ele o lote é descartado"
+    assert (sentra.ano_fabricacao, sentra.ano_modelo) == (2012, 2013)
+    assert sentra.titulo == "Nissan Sentra 20S Flex"
+
+
+def test_card_sem_cabecalho_nenhum_nao_explode(parser, ler_fixture):
+    html = ler_fixture("vip/busca_um_resultado.html").decode("utf-8")
+    sem_titulo = html.replace("<h1", "<span").replace("</h1>", "</span>")
+
+    (sentra,) = parser.extrair(sem_titulo.encode("utf-8"), CTX).lotes
+    assert sentra.modelo is None and sentra.ano_modelo is None, "falta campo obrigatório: o motor descarta"
+    assert sentra.id_canonico == "vip-leiloes:310800", "o que não depende do título continua lido"

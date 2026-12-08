@@ -16,8 +16,9 @@ from pathlib import Path
 from bot_leilao.analise.custos import ErroCustos, calcular, carregar_custos
 from bot_leilao.analise.distancias import Distancias
 from bot_leilao.analise.fipe import ErroFipe, Fipe
-from bot_leilao.analise.lista import (CAMPOS_ANOTAVEIS, VEREDITOS, ErroLista, anotar_campo, anotar_custo, devolver,
-                                     ler_lista, numero_por_link, triar)
+from bot_leilao.analise.lista import (CAMPOS_ANOTAVEIS, VEREDITOS, ErroLista, anotar_campo, anotar_custo,
+                                     arquivar, destacar, devolver, ler_lista, numero_por_link, reaparicoes,
+                                     triar)
 from bot_leilao.analise.pagina import ErroPagina, ler_pagina
 from bot_leilao.config.arquivos import ErroConfiguracao
 from bot_leilao.db.trava import Trava
@@ -56,6 +57,14 @@ def registrar(sub) -> None:
     an.add_argument("lote", help="número do bloco ou link do lote")
     an.add_argument("--campo", required=True, choices=CAMPOS_ANOTAVEIS)
     an.add_argument("--valor", required=True)
+    a = novo("arquivar", "move os lotes encerrados para lotes-encerrados.md (histórico de preço)")
+    a.add_argument("--lotes", help="faixas e números: \"1-20\", \"1,6,9\", \"1-5,9\"; sem isso, "
+                                  "todos os encerrados")
+    novo("reaparicoes", "lotes que são o mesmo carro (mesmo modelo e ano, mesma km ou final de placa)")
+    d = novo("destacar", "marca o bloco no topo (padrão MONITORAR), para achar o lote de relance")
+    d.add_argument("lote", help="número do bloco ou link do lote")
+    d.add_argument("--marca", default="MONITORAR", help="texto da marca; vira caixa alta")
+    d.add_argument("--remover", action="store_true", help="tira a marca do bloco")
     fc = novo("fipe-candidatos", "versões FIPE de um ano cujo nome contém os termos")
     fc.add_argument("--marca", required=True)
     fc.add_argument("--modelo", required=True, help="termos do modelo, ex.: \"versa sl 1.6\"")
@@ -87,6 +96,31 @@ def _json(valor):
 def _imprimir(dados: dict) -> None:
     sys.stdout.write(json.dumps(dados, ensure_ascii=False, default=_json) + "\n")
     sys.stdout.flush()
+
+
+def _lotes_pedidos(texto: str | None) -> list[int] | None:
+    """Números e faixas como o Rafael escreve: "1-20", "1,6,9", "1-5,9". Sem texto, None (todos)."""
+    if not (texto or "").strip():
+        return None
+    numeros: list[int] = []
+    for parte in texto.replace(";", ",").split(","):
+        parte = parte.strip()
+        if not parte:
+            continue
+        pedaco = parte.split("-")
+        try:
+            if len(pedaco) == 1:
+                numeros.append(int(pedaco[0]))
+            elif len(pedaco) == 2:
+                inicio, fim = int(pedaco[0]), int(pedaco[1])
+                if inicio > fim:
+                    raise ValueError
+                numeros.extend(range(inicio, fim + 1))
+            else:
+                raise ValueError
+        except ValueError:
+            raise ErroLista(f"--lotes: '{parte}' não é número nem faixa (ex.: 1-20, 1,6,9)") from None
+    return numeros
 
 
 def _numero(lista: Path, referencia: str) -> int:
@@ -190,6 +224,16 @@ def _executar(args, raiz: Path, deps, lista: Path) -> dict:
         numero = _numero(lista, args.lote)
         _com_trava(raiz, deps, lambda: anotar_campo(lista, numero, args.campo, args.valor))
         return {"numero": numero, "campo": args.campo, "valor": args.valor.strip()}
+    if comando == "arquivar":
+        numeros = _lotes_pedidos(args.lotes)
+        return _com_trava(raiz, deps, lambda: arquivar(lista, numeros))
+    if comando == "reaparicoes":
+        return {"reaparicoes": reaparicoes(lista)}
+    if comando == "destacar":
+        numero = _numero(lista, args.lote)
+        marca = _com_trava(raiz, deps,
+                           lambda: destacar(lista, numero, None if args.remover else args.marca))
+        return {"numero": numero, "marca": marca}
     if comando == "devolver":
         _com_trava(raiz, deps, lambda: devolver(lista, args.numero))
         return {"numero": args.numero, "destino": lista.name}

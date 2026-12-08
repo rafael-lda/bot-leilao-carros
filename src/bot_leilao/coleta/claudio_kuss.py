@@ -187,5 +187,23 @@ class AdaptadorClaudioKuss:
                           dados={"op": "D", "leilaoID": lote.evento_id, "le_id": seq, "loteado": "N"},
                           cabecalhos=_cabecalhos(f"{BASE}/lance/{lote.evento_id}/0/{seq}"))
 
+    def requisicao_lance(self, lote) -> Requisicao | None:
+        """Lance corrente e situação do pregão (`json_lance_historico.php`).
+
+        Passo separado do detalhe de propósito: o detalhe (`op=D`) descreve o bem e não muda,
+        o lance muda a cada poucos segundos.
+
+        `loteado=S` é obrigatório: com "N" o site responde só {"status": "Não loteado"} e omite
+        o histórico. `seq`, `incr` e `sugestao` só alimentam o cálculo do próximo lance no
+        navegador; o histórico que interessa vem pelo `le_id`.
+        """
+        if not lote.evento_id or not lote.id_canonico or ":" not in lote.id_canonico:
+            return None
+        seq = lote.id_canonico.split(":", 1)[1]
+        return Requisicao("POST", f"{BASE}/json_lance_historico.php",
+                          dados={"leilaoID": lote.evento_id, "le_id": seq, "loteado": "S",
+                                 "seq": "1", "incr": "500", "sugestao": ""},
+                          cabecalhos=_cabecalhos(f"{BASE}/lance/{lote.evento_id}/0/{seq}"))
+
 
 registrar_adaptador(AdaptadorClaudioKuss())

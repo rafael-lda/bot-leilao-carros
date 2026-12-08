@@ -108,5 +108,19 @@ class ParserClaudioKuss:
             lote.situacao = SITUACAO_SUCATA
         lote.detalhe_lido = True
 
+    def aplicar_lance(self, lote: Lote, conteudo: bytes) -> None:
+        """Preenche o lance corrente e a situação do pregão com `json_lance_historico.php`.
+
+        `of` traz os três últimos lances, do maior para o menor, então `of[0]` é o corrente;
+        lote sem lance não traz `of`. O apelido de quem deu o lance vem em `us` e não é guardado.
+        """
+        dados = json.loads(conteudo)
+        if not isinstance(dados, dict):
+            raise ValueError(f"esperava o histórico de lances, veio {type(dados).__name__}")
+        ofertas = dados.get("of")
+        if isinstance(ofertas, list) and ofertas and _limpo(ofertas[0]):
+            lote.lance_corrente = normalizar_preco(_limpo(ofertas[0]))
+        lote.status_pregao = _limpo(dados.get("status"))
+
 
 registrar_parser(LEILOEIRO_ID, ParserClaudioKuss())

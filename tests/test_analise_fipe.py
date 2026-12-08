@@ -68,6 +68,34 @@ def test_as_duas_fora_e_erro_claro(raiz):
         _fipe(raiz, SiteFipe(parallelum="fora", oficial="fora")).valor("023140-1", 2019)
 
 
+# Queda de 2026-11-07: a FIPE não publica API, e site oficial e parallelum são o mesmo AJAX interno — quando ele
+# responde "errointerno" as duas caem juntas. Sem reserva, a queda levaria junto o cache do mês anterior.
+
+
+def test_fipe_fora_usa_o_mes_guardado_e_avisa(raiz):
+    _fipe(raiz, SiteFipe()).valor("023140-1", 2019)   # povoa o cache em outubro/2026
+    fipe = _fipe(raiz, SiteFipe(parallelum="fora", oficial="fora"), hoje=date(2026, 11, 7))
+    valor = fipe.valor("023140-1", 2019)
+    assert valor["valor"] == Decimal("62464.00")
+    assert valor["mes_referencia"] == "outubro/2026"
+    assert valor["cache_desatualizado"] is True, "quem usa o valor precisa saber que ele é do mês passado"
+    assert fipe.referencia_desatualizada is True
+
+
+def test_fipe_no_ar_nao_marca_o_valor_como_desatualizado(raiz):
+    _fipe(raiz, SiteFipe()).valor("023140-1", 2019)
+    valor = _fipe(raiz, SiteFipe(), hoje=date(2026, 10, 17)).valor("023140-1", 2019)
+    assert "cache_desatualizado" not in valor
+    assert valor["mes_referencia"] == "outubro/2026"
+
+
+def test_fipe_fora_e_veiculo_ausente_do_cache_nao_inventa_valor(raiz):
+    _fipe(raiz, SiteFipe()).valor("023140-1", 2019)
+    with pytest.raises(ErroFipe, match="não está no cache de outubro/2026"):
+        _fipe(raiz, SiteFipe(parallelum="fora", oficial="fora"),
+              hoje=date(2026, 11, 7)).valor("025174-7", 2013)
+
+
 def test_cache_evita_nova_consulta_no_mesmo_mes(raiz):
     _fipe(raiz, SiteFipe()).valor("023140-1", 2019)
     site = SiteFipe()

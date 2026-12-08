@@ -1,5 +1,6 @@
 """Custo na garagem (feature 006; roadmap D-116; RN-08, RF-08, RF-10).
 
+Folga = lance máximo − lance: o que ainda cabe de lance.
 Custo = lance + comissão + despesa fixa do lote + frete (km × R$/km) + transferência + reserva de reparos (+ reparos
 extras com motivo). Lance máximo = (revenda ÷ (1 + margem) − despesa − frete − transferência − reparos) ÷ (1 +
 comissão), com revenda = % da FIPE. Contas em Decimal, sempre iguais para a mesma entrada.
@@ -27,6 +28,9 @@ transferencia_outro_estado: 650   # documento de outro estado (vistoria, talvez 
 reparos_reserva: 2000             # colchão por carro
 revenda_percentual_fipe: 85       # carro de leilão revende 10 a 20% abaixo da FIPE
 margem_percentual: 10             # lucro desejado, sobre o custo na garagem
+# Frete acima disso vira aviso no cálculo (e a skill marca o lote). 100000 = critério desligado:
+# o Rafael não quer triar por frete, porque frete caro com lance muito baixo ainda pode compensar.
+frete_maximo: 100000
 # Distância do pátio até a cidade base, em km (ida). Opcional: vence o cálculo automático.
 distancias: {}
 #  "Curitiba - PR": 386
@@ -54,6 +58,8 @@ class Custos:
     reparos_reserva: Decimal
     revenda_percentual_fipe: Decimal
     margem_percentual: Decimal
+    # Teto de frete acima do qual o cálculo avisa; o padrão alto deixa o critério desligado.
+    frete_maximo: Decimal = Decimal(100000)
     distancias: dict[str, int] = field(default_factory=dict)
 
 
@@ -89,8 +95,11 @@ def carregar_custos(caminho: Path) -> Custos:
             isinstance(k, str) and isinstance(v, int) and not isinstance(v, bool) and v > 0
             for k, v in distancias.items()):
         raise ErroCustos("custos.yaml: distancias deve mapear \"Cidade - UF\" para km inteiros, ex.: \"Curitiba - PR\": 386")
+    frete_maximo = dados.get("frete_maximo", 100000)
+    if isinstance(frete_maximo, bool) or not isinstance(frete_maximo, (int, float)) or frete_maximo < 0:
+        raise ErroCustos(f"custos.yaml: frete_maximo ({frete_maximo!r}) deve ser um número de zero para cima")
     return Custos(
-        cidade_base=cidade.strip(), uf_base=uf.strip(),
+        cidade_base=cidade.strip(), uf_base=uf.strip(), frete_maximo=Decimal(str(frete_maximo)),
         **{c: _numero(dados, c, Decimal(100)) for c in CAMPOS_PERCENTUAL},
         **{c: _numero(dados, c) for c in CAMPOS_VALOR},
         distancias=dict(distancias),
@@ -118,6 +127,10 @@ def calcular(custos: Custos, *, lance: Decimal, despesa: Decimal | None = None, 
     frete = None if km is None else Decimal(km) * custos.frete_por_km
     if frete is None:
         avisos.append("frete a confirmar: distância do pátio desconhecida (fora do total)")
+    frete_acima = frete is not None and frete > custos.frete_maximo
+    if frete_acima:
+        avisos.append(f"frete de {_inteiro(frete)} acima do frete_maximo ({_inteiro(custos.frete_maximo)}) "
+                      "do custos.yaml")
     if documento_uf is None:
         transferencia = custos.transferencia_outro_estado
         avisos.append("estado do documento desconhecido: transferência calculada como de outro estado")
@@ -144,6 +157,10 @@ def calcular(custos: Custos, *, lance: Decimal, despesa: Decimal | None = None, 
         "total": total,
         "percentual_fipe": percentual,
         "lance_maximo": lance_maximo,
+        # Quanto ainda cabe de lance antes de o negócio deixar de fechar: é a conta que decide o lance, e
+        # sem ela o Rafael subtrai de cabeça. Negativa significa lance já acima do máximo.
+        "folga": lance_maximo - lance if lance_maximo is not None else None,
+        "frete_acima_do_maximo": frete_acima,
         "margem_percentual": int(custos.margem_percentual) if custos.margem_percentual == int(custos.margem_percentual)
         else float(custos.margem_percentual),
         "avisos": avisos,

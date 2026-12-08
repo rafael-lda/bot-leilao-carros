@@ -104,8 +104,8 @@ def _capturar_varrer(monkeypatch):
 
     chamadas = []
 
-    def falso(raiz, dry_run=False, deps=None, sem_pagos=False):
-        chamadas.append({"dry_run": dry_run, "sem_pagos": sem_pagos})
+    def falso(raiz, dry_run=False, deps=None, sem_pagos=False, uma_vez_por_dia=False):
+        chamadas.append({"dry_run": dry_run, "sem_pagos": sem_pagos, "uma_vez_por_dia": uma_vez_por_dia})
         return _resultado("sucesso")
 
     monkeypatch.setattr(cli, "varrer", falso)
@@ -115,13 +115,20 @@ def _capturar_varrer(monkeypatch):
 def test_opcao_sem_pagos_chega_ao_orquestrador(cenario, monkeypatch):
     chamadas = _capturar_varrer(monkeypatch)
     assert _rodar(cenario, "varrer", "--sem-pagos") == 0
-    assert chamadas == [{"dry_run": False, "sem_pagos": True}]
+    assert chamadas == [{"dry_run": False, "sem_pagos": True, "uma_vez_por_dia": False}]
 
 
 def test_sem_a_opcao_os_pagos_entram(cenario, monkeypatch):
     chamadas = _capturar_varrer(monkeypatch)
     _rodar(cenario, "varrer", "--dry-run")
-    assert chamadas == [{"dry_run": True, "sem_pagos": False}]
+    assert chamadas == [{"dry_run": True, "sem_pagos": False, "uma_vez_por_dia": False}]
+
+
+def test_opcao_uma_vez_por_dia_chega_ao_orquestrador(cenario, monkeypatch):
+    """Emenda de 2026-12-08: é a opção que a tarefa do Windows usa nos dois gatilhos."""
+    chamadas = _capturar_varrer(monkeypatch)
+    assert _rodar(cenario, "varrer", "--uma-vez-por-dia") == 0
+    assert chamadas == [{"dry_run": False, "sem_pagos": False, "uma_vez_por_dia": True}]
 
 
 def test_ajuda_explica_a_opcao(capsys):

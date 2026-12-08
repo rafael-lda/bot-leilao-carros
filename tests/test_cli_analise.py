@@ -183,3 +183,74 @@ def test_anotar_campo_pela_linha_de_comando(cenario, capsys):
     finally:
         trava.liberar()
     assert codigo == 3
+
+
+def test_anotar_custo_escreve_a_folga_abaixo_do_lance_maximo(cenario, capsys, monkeypatch):
+    _, custo = _rodar(cenario, capsys, "custo", "--lance", "43000", "--despesa", "2350", "--patio", "Curitiba - PR",
+                      "--documento-uf", "SC", "--fipe", "81336")
+    entrada = json.dumps({"fipe": {"codigo": "023149-5", "versao": "KICKS SL 1.6 16V CVT", "valor": 81336,
+                                   "mes_referencia": "outubro/2026"}, "custo": custo})
+    codigo, _ = _rodar(cenario, capsys, "anotar-custo", "1", "--json", "-", entrada=entrada, monkeypatch=monkeypatch)
+    assert codigo == 0
+    linhas = _lista(cenario).split("### 1.")[1].split("---")[0].splitlines()
+    i = linhas.index("- **Lance máximo (margem 10%):** R$ 53.467")
+    assert linhas[i + 1] == "- **Folga:** R$ 10.467", "53.467 - 43.000, logo abaixo do lance máximo"
+
+
+def test_anotar_custo_marca_a_folga_negativa_como_aviso(cenario, capsys, monkeypatch):
+    _, custo = _rodar(cenario, capsys, "custo", "--lance", "60000", "--despesa", "2350", "--patio", "Curitiba - PR",
+                      "--documento-uf", "SC", "--fipe", "81336")
+    entrada = json.dumps({"fipe": {"codigo": "023149-5", "versao": "KICKS SL 1.6 16V CVT", "valor": 81336,
+                                   "mes_referencia": "outubro/2026"}, "custo": custo})
+    _rodar(cenario, capsys, "anotar-custo", "1", "--json", "-", entrada=entrada, monkeypatch=monkeypatch)
+    folga = next(l for l in _lista(cenario).splitlines() if l.startswith("- **Folga:**"))
+    assert folga == "- **Folga:** -R$ 6.533 — LANCE ACIMA DO MÁXIMO"
+
+
+def test_anotar_custo_com_dois_cenarios_escreve_faixa_de_versao_suposta(cenario, capsys, monkeypatch):
+    """Versão da FIPE desconhecida: o total é o mesmo, e o que depende da FIPE sai como faixa e marcado."""
+    comum = ("custo", "--lance", "43000", "--despesa", "2350", "--patio", "Curitiba - PR", "--documento-uf", "SC")
+    _, barata = _rodar(cenario, capsys, *comum, "--fipe", "50630")
+    _, cara = _rodar(cenario, capsys, *comum, "--fipe", "81336")
+    entrada = json.dumps({"fipe": None, "custo": [barata, cara]})
+    codigo, _ = _rodar(cenario, capsys, "anotar-custo", "1", "--json", "-", entrada=entrada, monkeypatch=monkeypatch)
+    assert codigo == 0
+    linhas = _lista(cenario).split("### 1.")[1].split("---")[0].splitlines()
+    garagem = next(l for l in linhas if l.startswith("- **Valor estimado na garagem:**"))
+    assert garagem == "- **Valor estimado na garagem:** R$ 51.860 (64% a 102% da FIPE)"
+    maximo = next(l for l in linhas if l.startswith("- **Lance máximo"))
+    assert maximo == "- **Lance máximo (margem 10%):** R$ 30.869 a R$ 53.467 — versão suposta"
+    folga = next(l for l in linhas if l.startswith("- **Folga:**"))
+    assert folga == "- **Folga:** -R$ 12.131 a R$ 10.467 — LANCE ACIMA DO MÁXIMO"
+
+
+@pytest.mark.parametrize("texto, esperado", [
+    ("1-5", [1, 2, 3, 4, 5]),
+    ("1,6,9", [1, 6, 9]),
+    ("1-3,9", [1, 2, 3, 9]),
+    (" 2 , 4 ", [2, 4]),
+    ("7", [7]),
+    (None, None),
+    ("", None),
+])
+def test_faixas_de_lotes_como_o_rafael_escreve(texto, esperado):
+    from bot_leilao.analise.cli import _lotes_pedidos
+
+    assert _lotes_pedidos(texto) == esperado
+
+
+@pytest.mark.parametrize("texto", ["1-", "a", "5-2", "1-2-3"])
+def test_faixa_invalida_e_erro_citando_o_pedaco(texto):
+    from bot_leilao.analise.cli import _lotes_pedidos
+    from bot_leilao.analise.lista import ErroLista as Erro
+
+    with pytest.raises(Erro, match="--lotes"):
+        _lotes_pedidos(texto)
+
+
+def test_arquivar_pela_linha_de_comando(cenario, capsys, monkeypatch):
+    _rodar(cenario, capsys, "triar", "2", "--veredito", "encerrado", "--motivo", "vendido por R$ 20.000",
+           monkeypatch=monkeypatch)
+    codigo, saida = _rodar(cenario, capsys, "arquivar", "--lotes", "1-5", monkeypatch=monkeypatch)
+    assert codigo == 0 and saida["movidos"] == [2]
+    assert (cenario.raiz / "1OUTPUT" / "lotes-encerrados.md").exists()

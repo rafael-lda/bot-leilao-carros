@@ -37,6 +37,57 @@ def test_vip_pela_pagina_do_anuncio_com_o_cambio(cenario):
     assert len(resultado["texto"]) <= 8000
 
 
+def test_vip_tira_a_cidade_do_patio_do_endereco_da_pagina(cenario):
+    """O card da busca traz só "PR"; sem a cidade não há distância e o frete fica fora do custo."""
+    cenario.vip = (FIXTURES_ANALISE / "vip_anuncio_310800.html").read_bytes()
+    campos = ler_pagina("vip-leiloes:310800", LINK_VIP, _cliente(cenario), NIVEIS)["campos"]
+    assert campos["patio"] == "Ilhota - SC"   # "..., PEDRA DE AMOLAR, ILHOTA, SC - CEP: 88320000"
+
+
+def test_vip_sem_endereco_na_pagina_nao_inventa_patio(cenario):
+    pagina = (FIXTURES_ANALISE / "vip_anuncio_310800.html").read_bytes()
+    cenario.vip = pagina.replace("Localiza&#xE7;&#xE3;o".encode(), b"Origem")
+    campos = ler_pagina("vip-leiloes:310800", LINK_VIP, _cliente(cenario), NIVEIS)["campos"]
+    assert "patio" not in campos, "pátio desconhecido é melhor que palpite: vira frete errado"
+
+
+def test_vip_nao_confunde_quilometro_de_rodovia_com_a_km_do_carro(cenario):
+    """O endereço do pátio é "RODOVIA BR 470 KM 17": sem a km do lote, isso virava 17 km rodados."""
+    pagina = (FIXTURES_ANALISE / "vip_anuncio_310800.html").read_bytes()
+    cenario.vip = pagina.replace(b"228.227", "N&#xE3;o informado".encode())
+    campos = ler_pagina("vip-leiloes:310800", LINK_VIP, _cliente(cenario), NIVEIS)["campos"]
+    assert "quilometragem" not in campos
+
+
+def test_vip_traz_funcionando_procedencia_e_comitente(cenario):
+    """Emenda de 2026-12-08: três campos da ficha que a busca não traz e decidem critério."""
+    cenario.vip = (FIXTURES_ANALISE / "vip_anuncio_310800.html").read_bytes()
+    campos = ler_pagina("vip-leiloes:310800", LINK_VIP, _cliente(cenario), NIVEIS)["campos"]
+    assert campos["funcionando_na_entrada"] == "Sim"
+    assert campos["procedencia"] == "Recuperado Financiamento (Conservado)"
+    assert campos["comitente"] == "BANCO PAN", "confirma `tipos_leilao: [financiamento]` do alvo"
+
+
+def test_vip_com_funcionando_na_entrada_nao(cenario):
+    """O caso do lote 47: "Não" reprova por `aceitar_mecanica_com_problema: false`."""
+    pagina = (FIXTURES_ANALISE / "vip_anuncio_310800.html").read_bytes()
+    cenario.vip = pagina.replace(b'Funcionando na Entrada</th>\r\n                        <td class="">Sim',
+                                 b'Funcionando na Entrada</th>\r\n                        <td class="">N&#xE3;o')
+    campos = ler_pagina("vip-leiloes:310800", LINK_VIP, _cliente(cenario), NIVEIS)["campos"]
+    assert campos["funcionando_na_entrada"] == "Não"
+
+
+def test_vip_sem_os_campos_da_ficha_nao_inventa_nada(cenario):
+    pagina = (FIXTURES_ANALISE / "vip_anuncio_310800.html").read_bytes()
+    cenario.vip = (pagina.replace("Funcionando na Entrada".encode(), b"Campo Qualquer")
+                         .replace("Proced&#xEA;ncia".encode(), b"Campo Outro")
+                         .replace(b"Comitente", b"Campo Terceiro"))
+    campos = ler_pagina("vip-leiloes:310800", LINK_VIP, _cliente(cenario), NIVEIS)["campos"]
+    assert "funcionando_na_entrada" not in campos
+    assert "procedencia" not in campos
+    assert "comitente" not in campos
+
+
 def test_kuss_pelo_detalhe_com_evento_e_sequencia_tirados_do_link(cenario):
     cenario.kuss = SiteKuss(detalhes={"282622": detalhe_kuss()})
     resultado = ler_pagina("claudio-kuss-leiloes:282622", "https://www.claudiokussleiloes.com.br/lance/897/0/282622",
@@ -84,18 +135,39 @@ def test_leiloeiro_desconhecido_e_erro(cenario):
         ler_pagina("outro:1", "https://exemplo.com/1", _cliente(cenario), NIVEIS)
 
 
-def test_kuss_traz_o_resultado_do_pregao_sem_o_apelido(cenario):
-    cenario.kuss = SiteKuss(detalhes={"282164": detalhe_kuss()},
-                            lances={"897": {"282164": "PRESENCIAL", "282341": "fulano123", "282622": ""}})
-    cliente = _cliente(cenario)
-    link = "https://www.claudiokussleiloes.com.br/lance/897/0/{}"
-    assert ler_pagina("claudio-kuss-leiloes:282164", link.format(282164), cliente, NIVEIS)["campos"]["resultado"] == \
-        "último lance presencial; valor não divulgado pelo site"
+def _kuss_com_historico(cenario):
+    cenario.kuss = SiteKuss(detalhes={"282164": detalhe_kuss()}, historico={
+        "282164": {"status": "CONDICIONAL", "of": ["48.500,00", "", ""], "us": ["PRESENCIAL", "", ""]},
+        "282341": {"status": "VENDIDO", "of": ["33.000,00", "", ""], "us": ["ONLINE - ID: fulano123", "", ""]},
+        "282622": {"status": "ACEITANDO OFERTAS", "of": ["", "", ""], "us": ["", "", ""]},
+    })
+    return _cliente(cenario), "https://www.claudiokussleiloes.com.br/lance/897/0/{}"
+
+
+def test_kuss_traz_lance_corrente_e_situacao_do_pregao_sem_o_apelido(cenario):
+    """O valor sai de `json_lance_historico.php`; `json_edital.php` (op=T) devolvia sempre vazio."""
+    cliente, link = _kuss_com_historico(cenario)
+
+    presencial = ler_pagina("claudio-kuss-leiloes:282164", link.format(282164), cliente, NIVEIS)
+    assert presencial["campos"]["resultado"] == "condicional; último lance R$ 48.500"
+    assert presencial["campos"]["lance_corrente"] == Decimal("48500")
+
     online = ler_pagina("claudio-kuss-leiloes:282341", link.format(282341), cliente, NIVEIS)
-    assert online["campos"]["resultado"] == "último lance online; valor não divulgado pelo site"
+    assert online["campos"]["resultado"] == "vendido; último lance R$ 33.000"
     assert "fulano123" not in str(online), "apelido de quem deu lance nunca sai (privacidade)"
-    assert ler_pagina("claudio-kuss-leiloes:282622", link.format(282622), cliente, NIVEIS)["campos"]["resultado"] == \
-        "sem lance"
+
+    sem_lance = ler_pagina("claudio-kuss-leiloes:282622", link.format(282622), cliente, NIVEIS)
+    assert sem_lance["campos"]["resultado"] == "aceitando ofertas; sem lance"
+    assert "lance_corrente" not in sem_lance["campos"]
+
+
+def test_kuss_pede_o_historico_com_loteado_s(cenario):
+    """Com `loteado=N` o site responde só {"status": "Não loteado"}: o parâmetro é o que destrava o valor."""
+    cliente, link = _kuss_com_historico(cenario)
+    ler_pagina("claudio-kuss-leiloes:282164", link.format(282164), cliente, NIVEIS)
+    pedidos = [f for caminho, f in cenario.kuss.chamadas if caminho == "/json_lance_historico.php"]
+    assert pedidos, "a skill tem de consultar o histórico de lances"
+    assert all(f.get("loteado") == "S" for f in pedidos)
 
 
 # Emenda de 2026-10-15 (RF-14, D-120): resultado do pregão por leiloeiro, com páginas reais de depois do pregão.

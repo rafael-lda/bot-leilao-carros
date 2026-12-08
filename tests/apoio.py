@@ -329,13 +329,18 @@ class SiteKuss:
     `qtde`: sobrescreve a quantidade informada por evento (para testar divergência).
     `detalhes`: seq -> dict, bytes, status HTTP ou classe de exceção httpx; ausente = detalhe sem observações.
     `falha`: status HTTP ou classe de exceção httpx para o site inteiro.
-    `lances`: evento -> {seq: usuário} de `op=T` (feature 006); depois do pregão o site mostra "PRESENCIAL", um
-    apelido ou vazio, e nunca o valor (verificado em 2026-10-15 no evento 897).
+    `lances`: evento -> {seq: usuário} de `op=T` (feature 006); esse endpoint traz quem deu o último lance
+    mas devolve o valor sempre vazio (verificado em 2026-10-15 no evento 897).
+    `historico`: le_id -> corpo de `json_lance_historico.php`, onde o valor de fato aparece: `of` com os três
+    últimos lances (maior primeiro), `us` com quem os deu e `status` com a situação do pregão. Só responde
+    com `loteado=S`; com "N" o site devolve apenas {"status": "Não loteado"} (verificado em 2026-11-06).
     """
 
     def __init__(self, agenda: bytes | None = None, eventos: dict | None = None, qtde: dict | None = None,
-                 detalhes: dict | None = None, falha=None, lances: dict | None = None) -> None:
+                 detalhes: dict | None = None, falha=None, lances: dict | None = None,
+                 historico: dict | None = None) -> None:
         self.lances = lances or {}
+        self.historico = historico or {}
         self.agenda = agenda if agenda is not None else agenda_kuss()
         self.eventos = eventos if eventos is not None else {"897": [[lote_kuss()]], "898": []}
         self.qtde = qtde or {}
@@ -370,6 +375,11 @@ class SiteKuss:
                 corpo = {"qtde": len(lances), "atual": "0",
                          **{str(i): {"Q": seq, "U": usuario, "V": ""} for i, (seq, usuario) in enumerate(lances.items())}}
                 return self._resposta(corpo)
+        if request.url.path == "/json_lance_historico.php":
+            if form.get("loteado") != "S":   # com "N" o site omite o histórico
+                return self._resposta({"status": "Não loteado", "seqAtual": 0, "status_id": "F"})
+            vazio = {"status": "ACEITANDO OFERTAS", "seqAtual": 0, "status_id": "A"}
+            return self._resposta(self.historico.get(form.get("le_id"), vazio))
         if request.url.path == "/json_lance_info_lote.php":
             item = self.detalhes.get(form.get("le_id"), detalhe_kuss(tblInformacoes="&nbsp;"))
             if isinstance(item, int):

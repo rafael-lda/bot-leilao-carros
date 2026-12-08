@@ -77,6 +77,7 @@ class Fipe:
         self._relogio, self._dormir, self._hoje = relogio, dormir, hoje
         self._ultimo_oficial: float | None = None
         self._parallelum_esgotada = False
+        self.referencia_desatualizada = False   # a FIPE caiu e estamos no mês guardado
 
     # --- Infra -------------------------------------------------------------------------------------------
 
@@ -159,10 +160,28 @@ class Fipe:
                 atual = self._post("ConsultarTabelaDeReferencia", {})[0]
                 self._referencia = (str(atual["Codigo"]), atual["Mes"].strip())
             except (_FonteFora, TypeError, IndexError, KeyError):
-                raise ErroFipe("FIPE indisponível: parallelum e site oficial não responderam") from None
+                return self._referencia_guardada(guardada)
         tudo = self._ler_cache()
         tudo[_REFERENCIA] = {"codigo": self._referencia[0], "mes": self._referencia[1], "dia": dia}
         self._gravar_cache(tudo)
+        return self._referencia
+
+    def _referencia_guardada(self, guardada: dict) -> tuple[str, str]:
+        """Reserva de queda: a referência guardada num dia anterior, para alcançar os valores já no cache.
+
+        A FIPE não publica API: o site oficial e a parallelum são o mesmo AJAX interno, então quando ele
+        responde `{"erro":"errointerno"}` as duas fontes caem juntas (visto em 2026-11-07, com a BrasilAPI
+        fora pelo mesmo motivo). Sem esta reserva a queda levaria junto o cache do mês anterior, que basta
+        para decidir um lance — a tabela varia cerca de 1% ao mês. Quem usa o valor fica sabendo pelo
+        campo `cache_desatualizado` do resultado.
+        """
+        if not (guardada.get("codigo") and guardada.get("mes")):
+            raise ErroFipe("FIPE indisponível: parallelum e site oficial não responderam, e não há mês "
+                           "guardado no cache") from None
+        self._referencia = (str(guardada["codigo"]), guardada["mes"])
+        self.referencia_desatualizada = True
+        log.warning("analise | FIPE fora do ar nas duas fontes; usando a tabela guardada de %s",
+                    self._referencia[1])
         return self._referencia
 
     def _cache(self) -> dict:
@@ -185,8 +204,11 @@ class Fipe:
     def _com_reserva(self, chave: str, fontes: Sequence[tuple[str, Callable[[], dict]]]) -> dict:
         guardado = self._cache().get(chave)
         if guardado is not None:
-            return self._decimais(guardado)
+            resultado = self._decimais(guardado)
+            return {**resultado, "cache_desatualizado": True} if self.referencia_desatualizada else resultado
         mes = self.referencia()[1]
+        if self.referencia_desatualizada:
+            raise ErroFipe(f"FIPE fora do ar e este veículo não está no cache de {mes}")
         for posicao, (nome, consultar) in enumerate(fontes):
             try:
                 resultado = {**consultar(), "mes_referencia": mes, "fonte": nome}

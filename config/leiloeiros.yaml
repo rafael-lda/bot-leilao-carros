@@ -70,7 +70,27 @@ leiloeiros:
   # (--sem-pagos). Para desligar: ativo: false
   - nome: Milan Leilões
     base_url: https://milanleiloes.com.br
-    ativo: true
+    # DESLIGADO em 2026-11-06: a cota gratuita do ator neatrat/cloudflare-scraper esgotou
+    # (10 execucoes totais, nao mensais - nao renovam). O log do ator diz "Free tier limit
+    # reached (10 total runs)". A conta Apify segue com credito (US$ 1,05 de 5,00): o limite
+    # e do ator, nao da plataforma. Religar exige plano pago da Apify (Starter, ~US$ 19-29/mes).
+    # Em 4 varreduras boas o Milan rendeu 1 lote notificado, o menor retorno dos 5 leiloeiros,
+    # e o patio e em Sao Paulo - SP (~550 km de Londrina, ~R$ 2.475 de frete estimado).
+    #
+    # ALTERNATIVAS GRATUITAS TESTADAS EM 2026-11-06 - TODAS FALHARAM:
+    # 1. Chromium do Playwright (headless e com janela), IP residencial, UA e fuso reais:
+    #    travado 30 s no desafio sem liberacao. O site responde Cf-Mitigated: challenge com
+    #    cType: 'managed' - nao e CAPTCHA interativo, e deteccao de automacao. Ate o
+    #    /robots.txt esta atras do desafio. Playwright removido do venv depois do teste.
+    # 2. Ator lentic_clockss/stealth-web-scraper (proxy residencial proprio): bloqueado,
+    #    "No billable pages scraped (blocked x1 statusCodes=[403])". Alem disso o plano
+    #    gratuito dele entrega 1 URL por execucao e 5 execucoes - inviavel de qualquer forma.
+    #    Custo do teste: US$ 0,005.
+    #
+    # O navegador comum do Rafael passa no desafio, entao sobram duas rotas nao implementadas:
+    # cookie cf_clearance de sessao real (preso a IP + User-Agent, validade curta) ou o
+    # catalogo PDF que o proprio Milan publica aos compradores.
+    ativo: false
     estrategia_acesso: publico
     nivel_coleta: apify
     # apify_ator: neatrat/cloudflare-scraper   # padrão; trocar só por ator com perfil no código

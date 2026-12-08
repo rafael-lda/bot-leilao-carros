@@ -100,3 +100,22 @@ def test_anos_dois_digitos_do_claudio_kuss(texto, esperado):
 def test_valor_do_claudio_kuss():
     assert normalizar_preco("21.600,00") == Decimal("21600.00")
     assert normalizar_preco("") is None
+
+
+@pytest.mark.parametrize("endereco, esperado", [
+    # O formato que a Vip publica na página do lote.
+    ("RUA CASTELO BRANCO, 480, CANGUIRI, COLOMBO, PR - CEP: 83412580", "Colombo - PR"),
+    ("RODOVIA BR 470 KM 17 ESTRADA DA CAIEIRA, SN, PEDRA DE AMOLAR, ILHOTA, SC - CEP: 88320000", "Ilhota - SC"),
+    ("AV BRASIL, 100, CENTRO, SAO JOSE DOS PINHAIS, pr", "Sao Jose Dos Pinhais - PR"),
+    # Sem cidade reconhecível: distância desconhecida é melhor que um palpite que vira frete errado.
+    ("RUA X, 480, PR", None),
+    ("PR", None),
+    ("RUA X, 480, CENTRO, COLOMBO, XX - CEP: 83412580", None),
+    ("", None),
+    (None, None),
+])
+def test_cidade_uf_tira_a_cidade_do_fim_do_endereco(endereco, esperado):
+    """O card da busca traz só a UF; a cidade sai do endereço da página, no formato que `analise custo` espera."""
+    from bot_leilao.parsing.normalizadores import cidade_uf
+
+    assert cidade_uf(endereco) == esperado
