@@ -136,7 +136,7 @@ def test_km_real_acima_do_teto_continua_eliminada(raiz, relogio, agora):
 # --- Emenda E001: relatório Markdown por varredura -------------------------------------------
 
 def _relatorios(cenario):
-    pasta = cenario.raiz / "1OUTPUT"
+    pasta = cenario.raiz / "1OUTPUT" / "varreduras"
     return sorted(pasta.glob("*_varredura*.md")) if pasta.exists() else []
 
 
@@ -228,7 +228,7 @@ def test_lote_semeado_entra_na_lista_marcado_como_semeadura(cenario):
     texto = _monitorar(cenario)
     assert "<!-- lote: vip-leiloes:400001 -->" in texto
     assert "### 1. Nissan Versa 1.6 Sv — 2018" in texto
-    relatorio = next((cenario.raiz / "1OUTPUT").glob("*_varredura.md")).read_text(encoding="utf-8")
+    relatorio = next((cenario.raiz / "1OUTPUT" / "varreduras").glob("*_varredura.md")).read_text(encoding="utf-8")
     assert "## Já estavam no site (semeadura)" in relatorio
     assert "### 1. Nissan Versa 1.6 Sv — 2018" in relatorio
 

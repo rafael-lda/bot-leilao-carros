@@ -53,7 +53,7 @@ def test_lote_que_casa_e_avisado_com_leiloeiro_ano_pregao_observacoes_e_link(rai
     assert "Obs.: PARA-CHOQUE DIANTEIRO RISCADO" in digest
     assert LINK_DUSTER in digest
     assert cenario.notificados() == ["claudio-kuss-leiloes:283001"]
-    relatorio = sorted((raiz / "1OUTPUT").glob("*_varredura*.md"))[-1]
+    relatorio = sorted((raiz / "1OUTPUT" / "varreduras").glob("*_varredura*.md"))[-1]
     assert "- **Despesas admin.:** R$ 2.750" in relatorio.read_text(encoding="utf-8")
 
 
@@ -114,7 +114,7 @@ def test_primeira_varredura_semeia_o_kuss_sem_aviso_e_mostra_nos_documentos(raiz
     assert [f["le_id"] for f in cenario.kuss.chamadas_op("D")] == ["282622"]
     origens = [r["origem"] for r in cenario.banco().execute("SELECT origem FROM lote_conhecido")]
     assert origens == ["semeadura"]
-    relatorio = next((raiz / "1OUTPUT").glob("*_varredura.md")).read_text(encoding="utf-8")
+    relatorio = next((raiz / "1OUTPUT" / "varreduras").glob("*_varredura.md")).read_text(encoding="utf-8")
     assert "## Já estavam no site (semeadura)" in relatorio
     assert "- **Observações:** SINISTRADO" in relatorio
     lista = (raiz / "1OUTPUT" / "lotes-a-monitorar.md").read_text(encoding="utf-8")
@@ -129,7 +129,7 @@ def test_semeado_retirado_ou_sucata_e_registrado_mas_nao_aparece(raiz, relogio, 
     cenario.varrer()
     assert len(list(cenario.banco().execute("SELECT 1 FROM lote_conhecido"))) == 2, "ambos viram conhecidos"
     assert not (raiz / "1OUTPUT" / "lotes-a-monitorar.md").exists()
-    relatorio = next((raiz / "1OUTPUT").glob("*_varredura.md")).read_text(encoding="utf-8")
+    relatorio = next((raiz / "1OUTPUT" / "varreduras").glob("*_varredura.md")).read_text(encoding="utf-8")
     assert "## Já estavam no site" not in relatorio
 
 

@@ -212,8 +212,8 @@ class CenarioE2E:
         return varrer(self.raiz, dry_run=dry_run, deps=self.deps, **opcoes)
 
     def relatorio(self) -> str:
-        """Texto do relatório da última varredura real (1OUTPUT/*_varredura*.md)."""
-        return sorted((self.raiz / "1OUTPUT").glob("*_varredura*.md"))[-1].read_text(encoding="utf-8")
+        """Texto do relatório da última varredura real (1OUTPUT/varreduras/*_varredura*.md)."""
+        return sorted((self.raiz / "1OUTPUT" / "varreduras").glob("*_varredura*.md"))[-1].read_text(encoding="utf-8")
 
     def lista(self) -> str:
         caminho = self.raiz / "1OUTPUT" / "lotes-a-monitorar.md"

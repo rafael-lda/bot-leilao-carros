@@ -60,6 +60,7 @@ from bot_leilao.parsing.modelos import ContextoParsing, ResultadoParsing
 log = logging.getLogger(__name__)
 
 PASTA_RELATORIOS = "1OUTPUT"  # emenda E001: um relatório Markdown por varredura real, fora do git
+SUBPASTA_VARREDURAS = "varreduras"  # relatórios numa subpasta, para a 1OUTPUT/ ficar só com as listas
 LISTA_MONITORAMENTO = "lotes-a-monitorar.md"  # emenda E002: lista acumulada, o bot só acrescenta
 RUNBOOK_CERTIFICADO = "src/bot_leilao/coleta/certificados/LEIA-ME.md"
 CODIGO_SAIDA = {"sucesso": 0, "sucesso_parcial": 0, "falha": 1, "recusada": 3}
@@ -210,14 +211,15 @@ def _pendencias(raiz: Path, fuso: tzinfo) -> list[LotePendente]:
 def _gravar_relatorio(raiz: Path, estado: "_Execucao", inicio_local: datetime, segundos: float) -> None:
     """Emenda E001. Uma falha aqui fica no log e nunca derruba a varredura."""
     try:
-        caminho = gravar_relatorio(raiz / PASTA_RELATORIOS, DadosRelatorio(
+        caminho = gravar_relatorio(raiz / PASTA_RELATORIOS / SUBPASTA_VARREDURAS, DadosRelatorio(
             inicio=inicio_local, duracao_s=segundos, veredito=estado.veredito, motivo=estado.motivo,
             novos=estado.novos, telegram=estado.seguro(estado.telegram), semeados=estado.semeados,
             em_semeadura=estado.em_semeadura, semeados_lotes=estado.semeados_lotes,
             leiloeiros=[(nome, estado.seguro(situacao)) for nome, situacao in estado.leiloeiros]))
         log.info("exec    | relatório gravado em %s", caminho)
     except Exception as erro:  # noqa: BLE001
-        log.warning("exec    | não consegui gravar o relatório em %s: %s", raiz / PASTA_RELATORIOS, erro)
+        log.warning("exec    | não consegui gravar o relatório em %s: %s", raiz / PASTA_RELATORIOS / SUBPASTA_VARREDURAS,
+                    erro)
     # Avisados entram só com o Telegram confirmado; semeados entram sempre (E001 da feature 002).
     pendentes = (estado.novos if estado.telegram == "enviado" else []) + estado.semeados_lotes
     if not pendentes:

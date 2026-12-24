@@ -92,7 +92,7 @@ def test_copart_bloqueando_nao_impede_o_vip_e_gera_alerta(raiz, relogio, agora):
     busca = cenario.banco().execute("SELECT veredito, motivo FROM execucao_busca WHERE leiloeiro_id='copart' "
                                     "ORDER BY iniciado_em DESC").fetchone()
     assert (busca["veredito"], busca["motivo"]) == ("bloqueado", "pagina 1: desafio_antibot")
-    relatorio = sorted((raiz / "1OUTPUT").glob("*_varredura*.md"))[-1].read_text(encoding="utf-8")
+    relatorio = sorted((raiz / "1OUTPUT" / "varreduras").glob("*_varredura*.md"))[-1].read_text(encoding="utf-8")
     assert "| Copart | bloqueado pelo site (pagina 1: desafio_antibot) |" in relatorio
     assert "| Vip Leilões | ok: 1 lote(s) lido(s) |" in relatorio
 
@@ -133,7 +133,7 @@ def test_estreia_da_copart_lista_os_semeados_com_patio(raiz, relogio, agora):
     cenario = _cenario(raiz, relogio, agora, lotes=[lote_copart(ln=1176233)])
     assert cenario.varrer().em_semeadura is True
     assert cenario.mensagens == []
-    relatorio = next((raiz / "1OUTPUT").glob("*_varredura.md")).read_text(encoding="utf-8")
+    relatorio = next((raiz / "1OUTPUT" / "varreduras").glob("*_varredura.md")).read_text(encoding="utf-8")
     assert "## Já estavam no site (semeadura)" in relatorio
     assert "- **Pátio:** CAMPO GRANDE - MS" in relatorio
     lista = (raiz / "1OUTPUT" / "lotes-a-monitorar.md").read_text(encoding="utf-8")

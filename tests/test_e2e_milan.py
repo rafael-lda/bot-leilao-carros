@@ -112,5 +112,5 @@ def test_token_do_apify_nunca_aparece_em_log_banco_ou_relatorio(raiz, relogio, a
     cenario = _cenario(raiz, relogio, agora, alvos=ALVO_VERSA_2018, leiloeiros=LEILOEIROS_VIP_E_MILAN, falha="token")
     cenario.varrer()
     assert TOKEN_APIFY_TESTE not in caplog.text
-    assert all(TOKEN_APIFY_TESTE not in p.read_text(encoding="utf-8") for p in (raiz / "1OUTPUT").glob("*.md"))
+    assert all(TOKEN_APIFY_TESTE not in p.read_text(encoding="utf-8") for p in (raiz / "1OUTPUT").rglob("*.md"))
     assert TOKEN_APIFY_TESTE not in "\n".join(cenario.banco().iterdump())

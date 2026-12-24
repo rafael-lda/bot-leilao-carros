@@ -91,7 +91,7 @@ def test_falha_de_certificado_gera_alerta_que_aponta_o_runbook(raiz, relogio, ag
     (alerta,) = [m for m in cenario.mensagens if "Alerta" in m]
     assert "Freitas Leiloeiro" in alerta and "certificado" in alerta
     assert "src/bot_leilao/coleta/certificados/LEIA-ME.md" in alerta
-    relatorio = sorted((raiz / "1OUTPUT").glob("*_varredura*.md"))[-1].read_text(encoding="utf-8")
+    relatorio = sorted((raiz / "1OUTPUT" / "varreduras").glob("*_varredura*.md"))[-1].read_text(encoding="utf-8")
     assert "| Freitas Leiloeiro | falha de acesso (pagina 1: certificado: www.freitasleiloeiro.com.br) |" in relatorio
 
 
